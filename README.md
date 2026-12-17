@@ -12,8 +12,8 @@ Not for real funds: nobody has reviewed this code.
    two methods ([src/chain.rs](src/chain.rs)): get a transaction, and get a script's history. The
    app passes in whatever implements it. (Simplex, which builds the contract transactions, ships
    HTTP clients of its own. Nothing here calls them.)
-2. **Nothing can be remembered.** The tests restore each wallet from its descriptor before every
-   step, so each loan is found again from scratch.
+2. **Nothing can be remembered.** The tests look up every loan with a wallet that was just restored
+   from its descriptor, so it is found again from scratch each time.
 3. **It reads loans it did not make.** `cargo run --example testnet` verifies six real offers on
    Liquid testnet from a public Esplora server.
 

@@ -1,5 +1,5 @@
 //! A loan from offer to payout on a local node, printing everything the session asks the outside
-//! world. Both wallets are restored from their descriptor before every step.
+//! world. Every loan is also looked up with a wallet just restored from its descriptor.
 #[path = "../tests/common/mod.rs"]
 mod common;
 
