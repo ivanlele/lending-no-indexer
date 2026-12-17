@@ -430,19 +430,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bip39"
-version = "3.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4559bb9225f8401dcea601cf8dc9ed81ea0dadd9cf7755fdefdd93ef7961e19e"
-dependencies = [
- "bitcoin_hashes 0.14.101",
- "rand 0.8.8",
- "rand_core 0.6.4",
- "serde",
- "unicode-normalization",
-]
-
-[[package]]
 name = "bitcoin"
 version = "0.32.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -920,41 +907,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
-name = "cookie"
-version = "0.18.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
-dependencies = [
- "percent-encoding",
- "time",
- "version_check",
-]
-
-[[package]]
 name = "cookie-factory"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2"
 dependencies = [
  "futures",
-]
-
-[[package]]
-name = "cookie_store"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15b2c103cf610ec6cae3da84a766285b42fd16aad564758459e6ecf128c75206"
-dependencies = [
- "cookie",
- "document-features",
- "idna",
- "indexmap 2.15.0",
- "log",
- "serde",
- "serde_derive",
- "serde_json",
- "time",
- "url",
 ]
 
 [[package]]
@@ -1193,15 +1151,6 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "document-features"
-version = "0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
-dependencies = [
- "litrs",
 ]
 
 [[package]]
@@ -2446,7 +2395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3662a38d341d77efecb73caf01420cfa5aa63c0253fd7bc05289ef9f6616e1bf"
 dependencies = [
  "base64 0.13.1",
- "minreq",
+ "minreq 2.14.1",
  "serde",
  "serde_json",
 ]
@@ -2479,6 +2428,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "lending-contracts"
 version = "0.1.0"
+source = "git+https://github.com/gerau/simplicity-lending.git?rev=0a894ced7443ac12447ce62561d0d715b9a21fb4#0a894ced7443ac12447ce62561d0d715b9a21fb4"
 dependencies = [
  "hex",
  "ring",
@@ -2523,12 +2473,6 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
-
-[[package]]
-name = "litrs"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lock_api"
@@ -2628,7 +2572,7 @@ version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ad243830d16ac07e394673019e1931df21f55506f6fcccf1d305164b8c6357a"
 dependencies = [
- "bip39 2.2.2",
+ "bip39",
  "elements-miniscript",
  "lwk_common",
  "lwk_jade",
@@ -2642,7 +2586,7 @@ version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad504e7856067eb0bacc7a5a9d566f1ca9b312cf1f5e4c2eadbde96b8e72b645"
 dependencies = [
- "bip39 2.2.2",
+ "bip39",
  "clightningrpc",
  "electrsd",
  "elements-miniscript",
@@ -2666,7 +2610,7 @@ dependencies = [
  "aes-gcm-siv",
  "age",
  "base64 0.22.1",
- "bip39 2.2.2",
+ "bip39",
  "electrum-client 0.25.2",
  "elements",
  "elements-miniscript",
@@ -2751,6 +2695,19 @@ checksum = "05015102dad0f7d61691ca347e9d9d9006685a64aefb3d79eecf62665de2153d"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "minreq"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "659579df697b372ef9e36f02fcbb41f6d6f157dcec7db9c9618fa0f23cf0fc20"
+dependencies = [
+ "rustls",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3098,12 +3055,12 @@ dependencies = [
 
 [[package]]
 name = "prettyplease"
-version = "0.3.0"
+version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4031,9 +3988,9 @@ dependencies = [
 
 [[package]]
 name = "simplicityhl"
-version = "0.9.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "850c93fc9906e3324a299f50912d6176cdb381d31959362a7dd116fd2d0679a3"
+checksum = "9e110f12190a4df92970b50d701f7da979638a60c5bf8294d55e4a55aceebf3e"
 dependencies = [
  "ariadne",
  "base64 0.21.7",
@@ -4063,9 +4020,8 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "smplx-build"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5460c78e995cbdbfd82d95606948ad42a16bf125dff7e3789ec42e2629d76682"
+version = "0.0.12"
+source = "git+https://github.com/BlockstreamResearch/smplx.git?rev=e1a686ce1064002bf4daec0e123160df988c2081#e1a686ce1064002bf4daec0e123160df988c2081"
 dependencies = [
  "globwalk",
  "pathdiff",
@@ -4075,53 +4031,83 @@ dependencies = [
  "serde",
  "serde_json",
  "simplicityhl",
- "syn 3.0.10",
+ "syn 2.0.119",
  "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
+ "toml 0.9.12+spec-1.1.0",
  "toml_edit",
 ]
 
 [[package]]
 name = "smplx-macros"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00aa74926b2b64f5f1ec833e505ac71fa0657426539bc422ecd6eb45c4783525"
+version = "0.0.12"
+source = "git+https://github.com/BlockstreamResearch/smplx.git?rev=e1a686ce1064002bf4daec0e123160df988c2081#e1a686ce1064002bf4daec0e123160df988c2081"
 dependencies = [
  "smplx-build",
- "syn 3.0.10",
+ "smplx-test",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "smplx-regtest"
+version = "0.0.12"
+source = "git+https://github.com/BlockstreamResearch/smplx.git?rev=e1a686ce1064002bf4daec0e123160df988c2081#e1a686ce1064002bf4daec0e123160df988c2081"
+dependencies = [
+ "electrsd",
+ "hex",
+ "hmac",
+ "serde",
+ "sha2 0.10.9",
+ "smplx-sdk",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "smplx-sdk"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fa1cf061f90f8e04ddb9e2c8e16b5f7102932e85300de33266a7dc97ed8db54"
+version = "0.0.12"
+source = "git+https://github.com/BlockstreamResearch/smplx.git?rev=e1a686ce1064002bf4daec0e123160df988c2081#e1a686ce1064002bf4daec0e123160df988c2081"
 dependencies = [
- "bip39 3.0.0",
+ "bip39",
  "bitcoincore-rpc",
  "dyn-clone",
  "elements-miniscript",
  "hex",
+ "minreq 3.0.0",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "simplicityhl",
  "thiserror 2.0.21",
- "ureq",
 ]
 
 [[package]]
 name = "smplx-std"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "814bbf7c16aafe1fb8e12c90d24c23f2174a3dacaf260c4441779a1919f9d6a8"
+version = "0.0.12"
+source = "git+https://github.com/BlockstreamResearch/smplx.git?rev=e1a686ce1064002bf4daec0e123160df988c2081#e1a686ce1064002bf4daec0e123160df988c2081"
 dependencies = [
  "either",
- "rand 0.10.3",
- "rand_core 0.10.1",
  "serde",
  "simplicityhl",
  "smplx-macros",
  "smplx-sdk",
+ "smplx-test",
+]
+
+[[package]]
+name = "smplx-test"
+version = "0.0.12"
+source = "git+https://github.com/BlockstreamResearch/smplx.git?rev=e1a686ce1064002bf4daec0e123160df988c2081#e1a686ce1064002bf4daec0e123160df988c2081"
+dependencies = [
+ "electrsd",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "simplicityhl",
+ "smplx-regtest",
+ "smplx-sdk",
+ "syn 2.0.119",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -4466,17 +4452,26 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "1.2.3+spec-1.1.0"
+version = "0.9.12+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
 dependencies = [
  "indexmap 2.15.0",
  "serde_core",
  "serde_spanned",
- "toml_datetime",
+ "toml_datetime 0.7.5+spec-1.1.0",
  "toml_parser",
  "toml_writer",
- "winnow",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.7.5+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -4495,10 +4490,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap 2.15.0",
- "toml_datetime",
+ "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
  "toml_writer",
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -4507,7 +4502,7 @@ version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -4735,16 +4730,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64 0.23.1",
- "cookie_store",
  "log",
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
- "serde",
- "serde_json",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
 ]
 
 [[package]]
@@ -5172,6 +5163,12 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 
 [[package]]
 name = "winnow"

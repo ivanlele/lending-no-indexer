@@ -4,6 +4,9 @@ A proof of concept. It shows that a borrower and a lender can go through every s
 only **their own wallet** and **a blockchain server** (Electrum or Esplora). There is no indexer,
 no website, and the app keeps no records.
 
+It uses the same contracts and the same Simplex revision as LWK's `LendingSession`. The branch
+`newest-contracts` has the same proof on the newest contracts.
+
 Not for real funds: nobody has reviewed this code.
 
 ## Why this is a proof and not a claim
@@ -14,8 +17,9 @@ Not for real funds: nobody has reviewed this code.
    HTTP clients of its own. Nothing here calls them.)
 2. **Nothing can be remembered.** The tests look up every loan with a wallet that was just restored
    from its descriptor, so it is found again from scratch each time.
-3. **It reads loans it did not make.** `cargo run --example testnet` verifies six real offers on
-   Liquid testnet from a public Esplora server.
+3. **It reads loans it did not make.** `cargo run --example testnet` verifies 15 real loans on
+   Liquid testnet and follows each to its current state, from a public Esplora server. Twelve were
+   fully repaid, some in several parts.
 
 The one thing a lender needs from someone else is the txid of an offer. The session reads the real
 terms from the blockchain.
@@ -46,12 +50,12 @@ The demo prints a whole loan, and everything the session asked for at each step:
                                       principal  collateral   fee   asked the blockchain server for
 Borrower  sets up, once per wallet           +0          +0    49     0 transactions,  0 script histories
 Borrower  offers collateral                  +0     -200000   154     2 transactions,  0 script histories
-Lender    accepts, given only a txid     -10000          +0   116     1 transactions,  1 script histories
+Lender    accepts, given only a txid     -10000          +0   108     1 transactions,  1 script histories
 Borrower  claims the principal           +10000          +0    56     5 transactions,  6 script histories
-Borrower  repays 3000                     -3000      +50000   149     9 transactions,  6 script histories
-Lender    withdraws 2000 early            +2000          +0    83     9 transactions, 12 script histories
-Borrower  repays the rest                 -9000     +150000   170    16 transactions, 14 script histories
-Lender    collects                        +9800          +0    71    17 transactions, 12 script histories
+Borrower  repays 3000                     -3000      +50000   142     9 transactions,  6 script histories
+Lender    withdraws 2000 early            +2000          +0    82     9 transactions, 12 script histories
+Borrower  repays the rest                 -9000     +150000   165    16 transactions, 14 script histories
+Lender    collects                        +9800          +0    71    13 transactions, 12 script histories
 ```
 
 ## The interface
@@ -88,11 +92,11 @@ On a local node, [tests/loans.rs](tests/loans.rs):
 - a full loan with partial repayments and early withdrawals, over Electrum and over Esplora
 - cancelling, and liquidating with and without earlier repayments
 - claiming the principal after a liquidation
-- a loan without interest
+- repayments that do not divide evenly
 - changes that are not confirmed yet
 - a loan whose NFT was sent to another wallet
 - refusing: bad expiry dates, repaying in full before claiming, an offer that is gone, an outdated
-  loan, the wrong side, impossible amounts
+  loan, the wrong side, impossible amounts, a loan without interest
 
 Without a node, [tests/hostile.rs](tests/hostile.rs): altered terms, garbage, copied NFTs, a
 different fee asset, and missing collateral.
@@ -102,13 +106,19 @@ different fee asset, and missing collateral.
 - **Browsing offers still needs an indexer or a website.** It stays outside the session.
 - The server can hide transactions, so a loan may look older than it is. It cannot change them.
 - The block height is the one of the wallet's last sync.
-- Only one contract version is supported. Older offers are refused, so a real library needs to
+- Only one contract version is supported. Other offers are refused, so a real library needs to
   support several.
 - Finished loans are not listed, because their NFT is burned.
 - An NFT can only be followed while its transfers are unblinded.
 - Stages do not say whether the last change is confirmed.
 - Asset names are not checked. The app must identify assets by their ID.
 - Nothing is cached, so a loan with many repayments needs more requests.
+
+And from this contract version:
+
+- A liquidation leaves one unit of the repaid money behind.
+- Loans need some interest, and a few repayment amounts are refused because of rounding.
+- Very large loans can only be repaid in parts up to a point, then all at once.
 
 ## Contents
 
@@ -119,6 +129,6 @@ different fee asset, and missing collateral.
 | `src/loan.rs` | Following a loan, and what the user can do |
 | `src/session.rs` | The interface |
 | `src/tx.rs` | Coins, fee, blinding, and the final check |
-| `contracts/` | Unmodified copy of the [contract library](https://github.com/BlockstreamResearch/simplicity-lending), see its `Cargo.toml` |
 
-The contract library is not mine. Its manifest declares `MIT OR Apache-2.0`.
+The contracts come from a [fork](https://github.com/gerau/simplicity-lending) of
+[simplicity-lending](https://github.com/BlockstreamResearch/simplicity-lending), the one LWK uses.

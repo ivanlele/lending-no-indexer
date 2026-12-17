@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
 
-use lending_contracts::programs::asset_auth_vault::AssetAuthVault;
 use lwk_common::calculate_fee;
 use lwk_wollet::{
     elements::{bitcoin::PublicKey, pset::PartiallySignedTransaction, AssetId, OutPoint, Script},
@@ -8,7 +7,7 @@ use lwk_wollet::{
 };
 use simplex::{
     provider::SimplicityNetwork,
-    transaction::{FinalTransaction, NativeSignature, PartialInput, PartialOutput, UTXO},
+    transaction::{FinalTransaction, PartialInput, PartialOutput, RequiredSignature, UTXO},
 };
 
 use crate::Error;
@@ -93,7 +92,7 @@ impl<'a> Builder<'a> {
     /// Spend an output the wallet signs for.
     pub fn spend(&mut self, utxo: UTXO) {
         self.ft
-            .add_input(PartialInput::new(utxo), Some(NativeSignature::Ecdsa));
+            .add_input(PartialInput::new(utxo), RequiredSignature::NativeEcdsa);
     }
 
     /// Pay `amount` from the wallet into the transaction.
@@ -121,11 +120,6 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    /// Spend a vault at liquidation.
-    pub fn empty_vault(&mut self, vault: &AssetAuthVault, utxo: UTXO) {
-        vault.attach_withdrawing_on_liquidation(&mut self.ft, utxo, 1, 0);
-    }
-
     /// Add change and fee, blind, satisfy the contracts, and check the result against `expected`,
     /// the wanted change of the wallet's balance without the fee.
     pub fn finish(
@@ -140,7 +134,7 @@ impl<'a> Builder<'a> {
 
         let mut fee = 1;
         let pset = loop {
-            while self.spare()? <= fee as i64 {
+            while self.spare() <= fee as i64 {
                 self.fund(self.network.policy_asset(), 1)?;
             }
             let (pset, needed) = self.assemble(fee, fee_rate)?;
@@ -170,8 +164,8 @@ impl<'a> Builder<'a> {
     }
 
     /// L-BTC that is left for the fee and change.
-    fn spare(&self) -> Result<i64, Error> {
-        self.ft.calculate_fee_delta(&self.network).map_err(build)
+    fn spare(&self) -> i64 {
+        self.ft.calculate_fee_delta(&self.network)
     }
 
     fn assemble(
@@ -181,12 +175,12 @@ impl<'a> Builder<'a> {
     ) -> Result<(PartiallySignedTransaction, u64), Error> {
         let policy = self.network.policy_asset();
         let mut ft = self.ft.clone();
-        let change = self.spare()? as u64 - fee;
+        let change = self.spare() as u64 - fee;
         let (script, key) = self.address_at(true, self.addresses)?;
         ft.add_output(PartialOutput::new(Script::new(), fee, policy));
         ft.add_output(PartialOutput::new(script, change, policy).with_blinding_key(key));
 
-        let (mut pset, secrets) = ft.extract_pst().map_err(build)?;
+        let (mut pset, secrets) = ft.extract_pst();
         pset.blind_last(&mut rand::thread_rng(), &EC, &secrets)
             .map_err(build)?;
         self.wollet.add_details(&mut pset)?;
@@ -215,7 +209,9 @@ impl<'a> Builder<'a> {
         let mut effect: BTreeMap<AssetId, i64> = BTreeMap::new();
         for (input, built) in pset.inputs().iter().zip(self.ft.inputs()) {
             if !input.bip32_derivation.is_empty() {
-                if let Some((asset, amount)) = built.get_asset_and_amount() {
+                let spent = &built.partial_input;
+                let hidden = spent.secrets.map(|s| (s.asset, s.value));
+                if let Some((asset, amount)) = hidden.or(spent.asset.zip(spent.amount)) {
                     *effect.entry(asset).or_default() -= amount as i64;
                 }
             }

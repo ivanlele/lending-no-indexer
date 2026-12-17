@@ -102,8 +102,8 @@ fn liquidate_after_partial_repayment() {
     let draft = w.session(Lender).liquidate(&loan).unwrap();
     // a quarter was repaid, so a quarter of the collateral already went back
     assert_eq!(draft.effect[&w.collateral], COLLATERAL as i64 * 3 / 4);
-    // 3_000 repaid minus 10% of the interest part
-    assert_eq!(draft.effect[&w.principal], 3_000 - 200);
+    // 3_000 repaid minus 10% of the interest part. The contract keeps one unit.
+    assert_eq!(draft.effect[&w.principal], 3_000 - 200 - 1);
     w.send(Lender, draft);
     assert!(w.loans(Lender).is_empty());
     assert_eq!(w.loan(Borrower).stage(), Stage::Liquidated);
@@ -137,6 +137,12 @@ fn refuses_dangerous_requests() {
         let refused = w.session(Borrower).create_offer(&w.terms(expiry));
         assert!(matches!(refused, Err(Error::Expiry { .. })), "{expiry}");
     }
+
+    // This contract version cannot handle a loan without interest
+    let mut free = w.terms(height + 500);
+    free.interest_bps = 0;
+    let refused = w.session(Borrower).create_offer(&free);
+    assert!(matches!(refused, Err(Error::BadTerms(_))));
 
     // The lender is protected even if the borrower's software is not
     let offer = w.offer(&w.terms(w.height() + 20));
@@ -182,19 +188,36 @@ fn refuses_dangerous_requests() {
 }
 
 #[test]
-fn loan_without_interest() {
+fn repayments_that_round() {
+    // 2_005 of interest, so the protocol gets 200 and not 200.5
     let mut w = electrum();
     let mut terms = w.terms(w.height() + 500);
-    terms.interest_bps = 0;
+    terms.interest_bps = 2_005;
     let offer = w.offer(&terms);
     w.accept(offer);
     w.claim();
-    w.repay(4_000);
-    assert_eq!(w.loan(Lender).debt(), 6_000);
-    w.repay(6_000);
+
+    let refused = |w: &mut World<_>, amount| {
+        let loan = w.loan(Borrower);
+        let draft = w.session(Borrower).repay(&loan, amount);
+        assert!(matches!(draft, Err(Error::Repayment { .. })), "{amount}");
+    };
+    // the protocol's share would be zero
+    refused(&mut w, 9);
+    // 10% of 505 is 50, and 10% of the 1_010 repaid after the second time is 101
+    w.repay(505);
+    w.repay(505);
+    assert_eq!(w.loan(Lender).debt(), 12_005 - 1_010);
+    // the protocol would have everything while interest is still owed
+    refused(&mut w, 992);
+    w.repay(995);
+    w.repay(1);
+    let rest = w.loan(Borrower).debt();
+    assert_eq!(rest, 12_005 - 2_006);
+    w.repay(rest);
     let loan = w.loan(Lender);
     let draft = w.session(Lender).collect(&loan).unwrap();
-    assert_eq!(draft.effect[&w.principal], PRINCIPAL as i64);
+    assert_eq!(draft.effect[&w.principal], 12_005 - 200);
     w.send(Lender, draft);
 }
 

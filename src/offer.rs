@@ -11,6 +11,8 @@ use simplex::provider::SimplicityNetwork;
 use crate::{chain::has_fixed_supply, Error};
 
 const MAX_BPS: u16 = 10_000;
+/// The contract gives this part of the interest to the protocol, in basis points.
+const PROTOCOL_FEE_BPS: u64 = 1_000;
 
 /// The terms of a loan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +27,6 @@ pub struct Terms {
     pub collateral: u64,
     /// Flat interest in basis points, 2_000 is 20%.
     pub interest_bps: u16,
-    /// Part of the interest that goes to the protocol, in basis points.
-    pub protocol_fee_bps: u16,
     /// Block height after which the lender can take the collateral.
     pub expiry: u32,
 }
@@ -53,8 +53,17 @@ impl Terms {
         if self.principal.checked_add(self.interest()).is_none() {
             return Err(Error::BadTerms("the debt is too large"));
         }
-        if self.protocol_fee_bps > MAX_BPS {
-            return Err(Error::BadTerms("the protocol fee is above 100%"));
+        // The contract multiplies these in 64 bits. If that overflows, nothing can spend it and
+        // the collateral is lost.
+        if self
+            .principal
+            .checked_mul(self.interest_bps.into())
+            .is_none()
+        {
+            return Err(Error::BadTerms("the principal is too large"));
+        }
+        if self.interest() * PROTOCOL_FEE_BPS / u64::from(MAX_BPS) == 0 {
+            return Err(Error::BadTerms("the interest is too low for this contract"));
         }
         if self.principal_asset == self.collateral_asset {
             return Err(Error::BadTerms("principal and collateral are the same"));
@@ -68,7 +77,6 @@ impl Terms {
             principal_amount: self.principal,
             loan_expiration_time: self.expiry,
             principal_interest_rate: self.interest_bps,
-            protocol_fee_rate: self.protocol_fee_bps,
         }
     }
 }
@@ -124,7 +132,6 @@ impl Offer {
                 .explicit()
                 .ok_or_else(|| invalid("hidden amount"))?,
             interest_bps: metadata.principal_interest_rate,
-            protocol_fee_bps: metadata.protocol_fee_rate,
             expiry: metadata.loan_expiration_time,
         };
         terms.check()?;

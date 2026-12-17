@@ -60,7 +60,6 @@ fn offer(lender_nft_supply: u64, reissuable: bool) -> Transaction {
             principal_amount: 10_000,
             loan_expiration_time: 500,
             principal_interest_rate: 2_000,
-            protocol_fee_rate: 1_000,
         },
         network: NETWORK,
     };
@@ -112,7 +111,7 @@ fn accepts_an_honest_offer() {
 #[test]
 fn rejects_every_lie_about_the_terms() {
     let honest = metadata(&offer(1, false));
-    assert_eq!(honest.len(), 52);
+    assert_eq!(honest.len(), 50);
     for byte in 0..honest.len() {
         let mut lie = honest.clone();
         lie[byte] ^= 1;
@@ -133,8 +132,8 @@ fn survives_garbage() {
         garbage.resize(length, 0xff);
         assert!(verify(with_metadata(&garbage)).is_err());
     }
-    // amounts that do not fit the arithmetic
-    for (principal, rate) in [(u64::MAX, u16::MAX), (u64::MAX, 1), (0, 0)] {
+    // amounts that do not fit the arithmetic, and loans without interest
+    for (principal, rate) in [(u64::MAX, u16::MAX), (u64::MAX, 1), (0, 0), (10_000, 0)] {
         let mut bytes = honest.clone();
         bytes[36..44].copy_from_slice(&principal.to_le_bytes());
         bytes[48..50].copy_from_slice(&rate.to_le_bytes());

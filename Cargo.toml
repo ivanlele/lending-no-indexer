@@ -17,8 +17,9 @@ clients = ["lwk_wollet/electrum", "lwk_wollet/esplora"]
 [dependencies]
 lwk_wollet = { version = "0.21", default-features = false }
 lwk_common = "0.21"
-lending-contracts = { path = "contracts" }
-smplx-std = { version = "=0.3.0", default-features = false }
+# The same contracts and Simplex revision as `lwk_simplicity`.
+lending-contracts = { git = "https://github.com/gerau/simplicity-lending.git", rev = "0a894ced7443ac12447ce62561d0d715b9a21fb4" }
+smplx-std = { git = "https://github.com/BlockstreamResearch/smplx.git", rev = "e1a686ce1064002bf4daec0e123160df988c2081" }
 rand = "0.8"
 thiserror = "2"
 

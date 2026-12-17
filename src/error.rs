@@ -37,6 +37,9 @@ pub enum Error {
     #[error("invalid amount {amount}, must be between 1 and {max}")]
     InvalidAmount { amount: u64, max: u64 },
 
+    #[error("cannot repay {amount} now: {reason}")]
+    Repayment { amount: u64, reason: &'static str },
+
     #[error("not enough of {asset}: need {needed}, have {available}")]
     InsufficientFunds {
         asset: AssetId,
@@ -52,6 +55,9 @@ pub enum Error {
 
     #[error("the transaction would not do what was asked: {0}")]
     UnexpectedEffect(String),
+
+    #[error("{0} spends the loan in a way this contract version does not know")]
+    UnknownSpend(Txid),
 
     #[error("cannot build the transaction: {0}")]
     Build(String),

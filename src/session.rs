@@ -15,16 +15,19 @@ use lwk_wollet::{
 use simplex::{
     provider::SimplicityNetwork,
     transaction::{
-        partial_input::IssuanceInput, NativeSignature, PartialInput, PartialOutput, UTXO,
+        partial_input::IssuanceInput, PartialInput, PartialOutput, RequiredSignature, UTXO,
     },
 };
 
 use crate::{
     chain::{fetch, has_fixed_supply, issuance_of, spender, utxo},
-    loan::{amount, follow},
+    loan::{amount, check_repayment, follow},
     tx::Builder,
     Action, Chain, Draft, Error, Loan, Offer, Role, Stage, Terms,
 };
+
+/// Units of a factory asset: one locked in the factory, one that is its key.
+const FACTORY_SUPPLY: u64 = 2;
 
 /// Settings that ship with the app. They must never come from a website.
 #[derive(Debug, Clone, Copy)]
@@ -145,8 +148,8 @@ impl<'a, C: Chain> Session<'a, C> {
         let first = coins.next().ok_or(Error::NoFactory)?;
         let issued = b.ft.add_issuance_input(
             PartialInput::new(first),
-            IssuanceInput::new_issuance(IssuanceFactory::ASSET_TOTAL_AMOUNT, 0, get_random_seed()),
-            Some(NativeSignature::Ecdsa),
+            IssuanceInput::new_issuance(FACTORY_SUPPLY, 0, get_random_seed()),
+            RequiredSignature::NativeEcdsa,
         );
         b.keep_nft(issued.asset_id)?;
         self.factory()
@@ -178,7 +181,7 @@ impl<'a, C: Chain> Session<'a, C> {
             b.ft.add_issuance_input(
                 PartialInput::new(first),
                 IssuanceInput::new_issuance(1, 0, seed),
-                Some(NativeSignature::Ecdsa),
+                RequiredSignature::NativeEcdsa,
             )
             .asset_id;
         coins.for_each(|coin| b.spend(coin));
@@ -260,15 +263,12 @@ impl<'a, C: Chain> Session<'a, C> {
         let loan = self.refresh(loan, Action::Repay)?;
         let params = loan.offer.params;
         let (debt, locked) = (loan.state.debt, amount(&loan.state.collateral));
-        let to_lender = params
-            .offer_parameters
-            .get_repaid_lender_amount(debt, amount_to_repay.min(debt));
-        if amount_to_repay > debt || to_lender == 0 {
-            return Err(Error::InvalidAmount {
-                amount: amount_to_repay,
-                max: debt,
-            });
-        }
+        check_repayment(
+            loan.offer.terms(),
+            &params.offer_parameters,
+            debt,
+            amount_to_repay,
+        )?;
         let full = amount_to_repay == debt;
 
         let mut b = self.builder();
@@ -358,21 +358,27 @@ impl<'a, C: Chain> Session<'a, C> {
         self.finish(b, &[(params.principal_asset_id, signed(withdraw)?)])
     }
 
-    /// After expiry: take the collateral that is left, and everything that was repaid.
+    /// After expiry: take the collateral that is left, and what was repaid.
+    ///
+    /// Liquidating burns the NFT, which is also the key to the repaid money. The contract only
+    /// lets all but one unit out before the loan ends, so that is taken in the same transaction.
     pub fn liquidate(&self, loan: &Loan) -> Result<Draft, Error> {
         let loan = self.refresh(loan, Action::Liquidate)?;
         let params = loan.offer.params;
-        let (collateral, repaid) = (loan.collateral(), loan.repaid_waiting());
+        let collateral = loan.collateral();
+        let repaid = loan.repaid_waiting().saturating_sub(1);
 
         let mut b = self.builder();
         LendingOffer::new_active(params, loan.state.debt)
             .attach_liquidation(&mut b.ft, loan.state.collateral);
         b.spend(loan.nft);
-        b.receive(params.collateral_asset_id, collateral)?;
-        if let Some(vault) = loan.state.lender_vault {
-            b.empty_vault(&params.get_lender_vault(loan.state.debt), vault);
-            b.receive(params.principal_asset_id, repaid)?;
+        if let (Some(vault), 1..) = (loan.state.lender_vault, repaid) {
+            params
+                .get_lender_vault(loan.state.debt)
+                .attach_partial_withdrawing(&mut b.ft, vault, 1, 0, repaid);
         }
+        b.receive(params.collateral_asset_id, collateral)?;
+        b.receive(params.principal_asset_id, repaid)?;
         self.finish(
             b,
             &[
@@ -486,7 +492,7 @@ impl<'a, C: Chain> Session<'a, C> {
                 continue;
             };
             let program = utxo(&tx, vout as u32)?;
-            let supply = IssuanceFactory::ASSET_TOTAL_AMOUNT;
+            let supply = FACTORY_SUPPLY;
             let origin = issuance_of(self.chain, asset, tx)?;
             if origin.is_some_and(|tx| has_fixed_supply(&tx, asset, supply)) {
                 return Ok(Some((signable(key), program)));

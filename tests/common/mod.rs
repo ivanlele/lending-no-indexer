@@ -147,7 +147,6 @@ impl<B: BlockchainBackend> World<B> {
             collateral_asset: self.collateral,
             collateral: COLLATERAL,
             interest_bps: 2_000,
-            protocol_fee_bps: 1_000,
             expiry,
         }
     }
