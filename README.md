@@ -1,0 +1,124 @@
+# Lending session without an indexer
+
+A proof of concept. It shows that a borrower and a lender can go through every step of a loan with
+only **their own wallet** and **a blockchain server** (Electrum or Esplora). There is no indexer,
+no website, and the app keeps no records.
+
+Not for real funds: nobody has reviewed this code.
+
+## Why this is a proof and not a claim
+
+1. **The types enforce it.** The session can only reach the outside world through one trait with
+   two methods ([src/chain.rs](src/chain.rs)): get a transaction, and get a script's history. The
+   app passes in whatever implements it. (Simplex, which builds the contract transactions, ships
+   HTTP clients of its own. Nothing here calls them.)
+2. **Nothing can be remembered.** The tests restore each wallet from its descriptor before every
+   step, so each loan is found again from scratch.
+3. **It reads loans it did not make.** `cargo run --example testnet` verifies six real offers on
+   Liquid testnet from a public Esplora server.
+
+The one thing a lender needs from someone else is the txid of an offer. The session reads the real
+terms from the blockchain.
+
+## Try it
+
+```bash
+cargo run --example testnet
+```
+
+The rest runs on a local node and needs `elementsd` and the Liquid build of `electrs`:
+
+```bash
+export ELEMENTSD_EXEC=/path/to/elementsd ELECTRS_LIQUID_EXEC=/path/to/electrs
+```
+
+```bash
+cargo run --example demo
+```
+
+```bash
+cargo test
+```
+
+The demo prints a whole loan, and everything the session asked for at each step:
+
+```text
+                                      principal  collateral   fee   asked the blockchain server for
+Borrower  sets up, once per wallet           +0          +0    49     0 transactions,  0 script histories
+Borrower  offers collateral                  +0     -200000   154     2 transactions,  0 script histories
+Lender    accepts, given only a txid     -10000          +0   116     1 transactions,  1 script histories
+Borrower  claims the principal           +10000          +0    56     5 transactions,  6 script histories
+Borrower  repays 3000                     -3000      +50000   149     9 transactions,  6 script histories
+Lender    withdraws 2000 early            +2000          +0    83     9 transactions, 12 script histories
+Borrower  repays the rest                 -9000     +150000   170    16 transactions, 14 script histories
+Lender    collects                        +9800          +0    71    17 transactions, 12 script histories
+```
+
+## The interface
+
+```rust
+let session = Session::new(&wollet, &client, config);
+
+let offer = session.load_offer(txid)?;   // downloads and verifies
+show_user(offer.terms());                // what the contract really says
+let draft = session.accept(&offer)?;     // takes only a verified offer
+
+for loan in session.loans()? {           // found from the wallet's NFTs
+    show_user(loan.stage(), loan.debt(), loan.actions());
+}
+let draft = session.repay(&loan, amount)?;
+```
+
+Every action returns a `Draft`: the PSET to sign, and what it does to the wallet's balance. That is
+read back from the finished transaction and compared with what was asked.
+
+## How it works
+
+- **Finding a loan.** Each side holds an NFT. Walking back to where it was issued gives the offer.
+- **Verifying it.** The terms in the offer are only a claim. The session rebuilds the contract from
+  them and compares its script with the one holding the collateral. It also checks that nobody can
+  hold a copy of an NFT.
+- **Following it.** Every state of a loan has its own script, so the script's history shows what
+  happened next, up to the latest state.
+
+## What is tested
+
+On a local node, [tests/loans.rs](tests/loans.rs):
+
+- a full loan with partial repayments and early withdrawals, over Electrum and over Esplora
+- cancelling, and liquidating with and without earlier repayments
+- claiming the principal after a liquidation
+- a loan without interest
+- changes that are not confirmed yet
+- a loan whose NFT was sent to another wallet
+- refusing: bad expiry dates, repaying in full before claiming, an offer that is gone, an outdated
+  loan, the wrong side, impossible amounts
+
+Without a node, [tests/hostile.rs](tests/hostile.rs): altered terms, garbage, copied NFTs, a
+different fee asset, and missing collateral.
+
+## Limits
+
+- **Browsing offers still needs an indexer or a website.** It stays outside the session.
+- The server can hide transactions, so a loan may look older than it is. It cannot change them.
+- The block height is the one of the wallet's last sync.
+- Only one contract version is supported. Older offers are refused, so a real library needs to
+  support several.
+- Finished loans are not listed, because their NFT is burned.
+- An NFT can only be followed while its transfers are unblinded.
+- Stages do not say whether the last change is confirmed.
+- Asset names are not checked. The app must identify assets by their ID.
+- Nothing is cached, so a loan with many repayments needs more requests.
+
+## Contents
+
+| Path | |
+|---|---|
+| `src/chain.rs` | The only door to the outside world |
+| `src/offer.rs` | Verifying an offer, no network |
+| `src/loan.rs` | Following a loan, and what the user can do |
+| `src/session.rs` | The interface |
+| `src/tx.rs` | Coins, fee, blinding, and the final check |
+| `contracts/` | Unmodified copy of the [contract library](https://github.com/BlockstreamResearch/simplicity-lending), see its `Cargo.toml` |
+
+The contract library is not mine. Its manifest declares `MIT OR Apache-2.0`.

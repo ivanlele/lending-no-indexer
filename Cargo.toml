@@ -1,0 +1,31 @@
+[package]
+name = "lending-no-indexer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+publish = false
+description = "Proof of concept: a lending session that needs only a wallet and a blockchain server"
+
+# Standalone: keeps the surrounding LWK workspace out of it.
+[workspace]
+
+[features]
+default = ["clients"]
+# Implements `Chain` for LWK's Electrum and Esplora clients. The session itself needs neither.
+clients = ["lwk_wollet/electrum", "lwk_wollet/esplora"]
+
+[dependencies]
+lwk_wollet = { version = "0.21", default-features = false }
+lwk_common = "0.21"
+lending-contracts = { path = "contracts" }
+smplx-std = { version = "=0.3.0", default-features = false }
+rand = "0.8"
+thiserror = "2"
+
+[dev-dependencies]
+lwk_signer = "0.21"
+lwk_test_util = "0.21"
+
+# Compiling and running the contracts is slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 2

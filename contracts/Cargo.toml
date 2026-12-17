@@ -1,0 +1,24 @@
+# Unmodified copy of `crates/contracts` from
+# https://github.com/BlockstreamResearch/simplicity-lending at b65ac36 (dev, 2026-12-07),
+# plus the files `simplex build` 0.3.0 generates in src/artifacts/simf. Upstream does not commit
+# those, so the crate cannot be used as a Git dependency. Only this manifest differs.
+[package]
+name = "lending-contracts"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["asset_auth", "script_auth", "lending", "pre_lock"]
+asset_auth = []
+script_auth = []
+lending = []
+pre_lock = []
+
+[dependencies]
+ring = "0.17.14"
+hex = "0.4.3"
+thiserror = "2.0.18"
+smplx-std = { version = "=0.3.0", default-features = false }
