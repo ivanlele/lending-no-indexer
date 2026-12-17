@@ -9,7 +9,7 @@ use common::*;
 use lending_no_indexer::*;
 use lwk_wollet::{
     elements::{Script, Transaction, Txid},
-    ElectrumClient,
+    ElectrumClient, Wollet,
 };
 
 /// Passes requests on to the blockchain server and counts them. `Chain` has no other method, so
@@ -20,49 +20,49 @@ struct Counted<'a> {
     histories: Cell<u32>,
 }
 
-impl Chain for Counted<'_> {
-    fn transaction(&self, txid: Txid) -> Result<Transaction, Error> {
+impl ChainSource for Counted<'_> {
+    fn transaction(&self, txid: Txid) -> Result<Transaction, LendingError> {
         self.transactions.set(self.transactions.get() + 1);
         self.server.transaction(txid)
     }
 
-    fn script_history(&self, script: &Script) -> Result<Vec<Txid>, Error> {
+    fn script_history(&self, script: &Script) -> Result<Vec<Txid>, LendingError> {
         self.histories.set(self.histories.get() + 1);
         self.server.script_history(script)
     }
 }
 
-type Step<'a> = &'a dyn Fn(&Session<Counted>, Option<&Loan>) -> Result<Draft, Error>;
+type Step<'a> =
+    &'a dyn Fn(&LendingSession<Counted>, &Wollet, Option<&Loan>) -> Result<LendingTx, LendingError>;
 
 fn step(w: &mut World<ElectrumClient>, who: Who, title: &str, action: Step) -> Txid {
-    let loan = w.loans(who).into_iter().next(); // restored wallet
-    let chain = Counted {
+    let restored = w.loans(who).into_iter().next();
+    let client = Counted {
         server: &w.client,
         transactions: Cell::new(0),
         histories: Cell::new(0),
     };
-    let draft = {
-        let session = Session::new(&w.party(who).wollet, &chain, w.config);
-        // find the loan again, this time counting
-        let found = session.loans().unwrap().into_iter().next();
+    let tx = {
+        let (session, wollet) = (session(w.network, &client), w.wollet(who));
+        let found = session.fetch_loans(wollet).unwrap().into_iter().next();
         assert_eq!(
             found.as_ref().map(Loan::debt),
-            loan.as_ref().map(Loan::debt)
+            restored.as_ref().map(Loan::debt)
         );
-        action(&session, found.as_ref()).unwrap()
+        action(&session, wollet, found.as_ref()).unwrap()
     };
-    let amount = |asset| draft.effect.get(&asset).copied().unwrap_or(0);
+    let amount = |asset| tx.balance().get(&asset).copied().unwrap_or(0);
     println!(
         "{:<9} {:<27} {:>+9} {:>+11} {:>5}   {:>3} transactions, {:>2} script histories",
         format!("{who:?}"),
         title,
         amount(w.principal),
         amount(w.collateral),
-        draft.fee,
-        chain.transactions.get(),
-        chain.histories.get()
+        tx.fee(),
+        client.transactions.get(),
+        client.histories.get()
     );
-    w.send(who, draft)
+    w.send(who, tx)
 }
 
 fn main() {
@@ -74,30 +74,32 @@ fn main() {
         "", "", "principal", "collateral", "fee"
     );
 
-    step(&mut w, Borrower, "sets up, once per wallet", &|s, _| {
-        s.setup_factory()
+    step(&mut w, Borrower, "prepares, once per wallet", &|s, w, _| {
+        s.prepare_borrower(w)
     });
-    let offer = step(&mut w, Borrower, "offers collateral", &|s, _| {
-        s.create_offer(&terms)
+    let offer = step(&mut w, Borrower, "offers collateral", &|s, w, _| {
+        s.create_offer(w, &terms)
     });
-    step(&mut w, Lender, "accepts, given only a txid", &|s, _| {
-        let offer = s.load_offer(offer)?;
+    step(&mut w, Lender, "accepts, given only a txid", &|s, w, _| {
+        let offer = s.fetch_offer(offer)?;
         assert_eq!(offer.terms(), &terms);
-        s.accept(&offer)
+        s.accept_offer(w, &offer)
     });
-    step(&mut w, Borrower, "claims the principal", &|s, l| {
-        s.claim_principal(l.unwrap())
+    step(&mut w, Borrower, "claims the principal", &|s, w, l| {
+        s.claim_principal(w, l.unwrap())
     });
-    step(&mut w, Borrower, "repays 3000", &|s, l| {
-        s.repay(l.unwrap(), 3_000)
+    step(&mut w, Borrower, "repays 3000", &|s, w, l| {
+        s.repay_loan(w, l.unwrap(), 3_000)
     });
-    step(&mut w, Lender, "withdraws 2000 early", &|s, l| {
-        s.withdraw_repaid(l.unwrap(), 2_000)
+    step(&mut w, Lender, "claims what was repaid", &|s, w, l| {
+        s.claim_repayment(w, l.unwrap())
     });
-    step(&mut w, Borrower, "repays the rest", &|s, l| {
-        s.repay(l.unwrap(), l.unwrap().debt())
+    step(&mut w, Borrower, "repays the rest", &|s, w, l| {
+        s.repay_loan(w, l.unwrap(), l.unwrap().debt())
     });
-    step(&mut w, Lender, "collects", &|s, l| s.collect(l.unwrap()));
+    step(&mut w, Lender, "claims the rest", &|s, w, l| {
+        s.claim_repayment(w, l.unwrap())
+    });
 
     println!(
         "\nThe lender lent 10000 and got 11800 back, 2000 of interest minus the protocol's 10%."

@@ -1,5 +1,5 @@
 use lending_contracts::programs::{
-    lending::{LendingOffer, OfferParameters},
+    lending::{LendingOffer as OfferContract, OfferParameters},
     program::SimplexProgram,
 };
 use lwk_wollet::elements::Transaction;
@@ -7,13 +7,13 @@ use simplex::transaction::UTXO;
 
 use crate::{
     chain::{fetch, spender, utxo},
-    Chain, Error, Offer, Terms,
+    ChainSource, LendingError, LendingOffer, LendingTerms,
 };
 
 /// Which side of the loan the wallet is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
-pub enum Role {
+pub enum LoanRole {
     Borrower,
     Lender,
 }
@@ -21,7 +21,7 @@ pub enum Role {
 /// How far the loan got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
-pub enum Stage {
+pub enum LoanStage {
     Pending,
     Cancelled,
     Active,
@@ -29,27 +29,26 @@ pub enum Stage {
     Liquidated,
 }
 
-/// What the user can do with a loan right now.
+/// What the user can do with a loan right now. Each has a method of the same name on
+/// [`crate::LendingSession`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
+pub enum LoanAction {
     /// Borrower: take the offer back.
-    Cancel,
+    CancelOffer,
     /// Borrower: receive the principal.
     ClaimPrincipal,
     /// Borrower: repay a part or everything.
-    Repay,
-    /// Lender: take money that was already repaid, before the loan ends.
-    WithdrawRepaid,
+    RepayLoan,
+    /// Lender: receive what was repaid so far.
+    ClaimRepayment,
     /// Lender: the loan expired, take the collateral and whatever was repaid.
-    Liquidate,
-    /// Lender: everything was repaid, take it.
-    Collect,
+    LiquidateLoan,
 }
 
 /// Where a loan stands, worked out from its transactions.
 #[derive(Debug, Clone)]
 pub(crate) struct State {
-    pub stage: Stage,
+    pub stage: LoanStage,
     pub debt: u64,
     /// The output holding the collateral.
     pub collateral: UTXO,
@@ -61,11 +60,11 @@ pub(crate) struct State {
     pub fee_vault: Option<UTXO>,
 }
 
-/// One of the user's loans, as it was when [`crate::Session::loans`] was called.
+/// One of the user's loans, as it was when [`crate::LendingSession::fetch_loans`] was called.
 #[derive(Debug, Clone)]
 pub struct Loan {
-    pub(crate) role: Role,
-    pub(crate) offer: Offer,
+    pub(crate) role: LoanRole,
+    pub(crate) offer: LendingOffer,
     pub(crate) nft: UTXO,
     pub(crate) state: State,
     pub(crate) height: u32,
@@ -73,22 +72,22 @@ pub struct Loan {
 
 impl Loan {
     /// Which side the wallet is on.
-    pub fn role(&self) -> Role {
+    pub fn role(&self) -> LoanRole {
         self.role
     }
 
     /// The verified terms.
-    pub fn terms(&self) -> &Terms {
+    pub fn terms(&self) -> &LendingTerms {
         self.offer.terms()
     }
 
     /// The offer the loan started from.
-    pub fn offer(&self) -> &Offer {
+    pub fn offer(&self) -> &LendingOffer {
         &self.offer
     }
 
     /// How far the loan got.
-    pub fn stage(&self) -> Stage {
+    pub fn stage(&self) -> LoanStage {
         self.state.stage
     }
 
@@ -100,37 +99,41 @@ impl Loan {
     /// Collateral still locked.
     pub fn collateral(&self) -> u64 {
         match self.state.stage {
-            Stage::Pending | Stage::Active => amount(&self.state.collateral),
+            LoanStage::Pending | LoanStage::Active => amount(&self.state.collateral),
             _ => 0,
         }
     }
 
-    /// Repaid money the lender has not taken yet.
-    pub fn repaid_waiting(&self) -> u64 {
-        self.state.lender_vault.as_ref().map_or(0, amount)
+    /// Repaid money the lender can claim now.
+    ///
+    /// While the loan is running, the contract keeps one unit.
+    pub fn claimable_repayment(&self) -> u64 {
+        let waiting = self.state.lender_vault.as_ref().map_or(0, amount);
+        match self.state.stage {
+            LoanStage::Repaid => waiting,
+            _ => waiting.saturating_sub(1),
+        }
     }
 
     /// What the user can do now.
-    pub fn actions(&self) -> Vec<Action> {
+    pub fn actions(&self) -> Vec<LoanAction> {
         let mut actions = vec![];
         match (self.role, self.state.stage) {
-            (Role::Borrower, Stage::Pending) => actions.push(Action::Cancel),
-            (Role::Borrower, Stage::Active | Stage::Liquidated)
+            (LoanRole::Borrower, LoanStage::Pending) => actions.push(LoanAction::CancelOffer),
+            (LoanRole::Borrower, LoanStage::Active | LoanStage::Liquidated)
                 if self.state.principal.is_some() =>
             {
-                actions.push(Action::ClaimPrincipal)
+                actions.push(LoanAction::ClaimPrincipal)
             }
-            (Role::Borrower, Stage::Active) => actions.push(Action::Repay),
-            (Role::Lender, Stage::Active) => {
-                if self.repaid_waiting() > 1 {
-                    actions.push(Action::WithdrawRepaid);
+            (LoanRole::Borrower, LoanStage::Active) => actions.push(LoanAction::RepayLoan),
+            (LoanRole::Lender, LoanStage::Active | LoanStage::Repaid) => {
+                if self.claimable_repayment() > 0 {
+                    actions.push(LoanAction::ClaimRepayment);
                 }
-                if self.height >= self.terms().expiry {
-                    actions.push(Action::Liquidate);
+                let active = self.state.stage == LoanStage::Active;
+                if active && self.height >= self.terms().expiration_height {
+                    actions.push(LoanAction::LiquidateLoan);
                 }
-            }
-            (Role::Lender, Stage::Repaid) if self.state.lender_vault.is_some() => {
-                actions.push(Action::Collect)
             }
             _ => {}
         }
@@ -147,16 +150,19 @@ pub(crate) fn amount(utxo: &UTXO) -> u64 {
 ///
 /// Every state of a loan has its own script, so its history shows what happened next. The contract
 /// fixes the position of the inputs and outputs that matter, which tells the cases apart.
-pub(crate) fn follow(chain: &impl Chain, offer: &Offer) -> Result<State, Error> {
+pub(crate) fn follow(
+    chain: &impl ChainSource,
+    offer: &LendingOffer,
+) -> Result<State, LendingError> {
     let params = offer.params;
-    let active = |debt| LendingOffer::new_active(params, debt).get_script_pubkey();
-    let unknown = |tx: &Transaction| Error::UnknownSpend(tx.txid());
+    let active = |debt| OfferContract::new_active(params, debt).get_script_pubkey();
+    let unknown = |tx: &Transaction| LendingError::UnknownSpend(tx.txid());
     let mut state = State {
-        stage: Stage::Pending,
+        stage: LoanStage::Pending,
         debt: offer.terms().debt(),
         collateral: utxo(
             &offer.tx,
-            LendingOffer::CREATION_PENDING_OFFER_OUTPUT_INDEX as u32,
+            OfferContract::CREATION_PENDING_OFFER_OUTPUT_INDEX as u32,
         )?,
         principal: None,
         lender_vault: None,
@@ -167,30 +173,30 @@ pub(crate) fn follow(chain: &impl Chain, offer: &Offer) -> Result<State, Error> 
         let first = utxo(&tx, 0)?;
         let burned = first.txout.script_pubkey.is_op_return();
         match (state.stage, input) {
-            (Stage::Pending, 0) if burned => {
-                state.stage = Stage::Cancelled;
+            (LoanStage::Pending, 0) if burned => {
+                state.stage = LoanStage::Cancelled;
                 break;
             }
-            (Stage::Pending, 0) if first.txout.script_pubkey == active(state.debt) => {
-                state.stage = Stage::Active;
+            (LoanStage::Pending, 0) if first.txout.script_pubkey == active(state.debt) => {
+                state.stage = LoanStage::Active;
                 state.collateral = first;
                 state.principal = Some(utxo(&tx, 1)?);
             }
-            (Stage::Active, 0) if burned => {
-                state.stage = Stage::Liquidated;
+            (LoanStage::Active, 0) if burned => {
+                state.stage = LoanStage::Liquidated;
                 break;
             }
-            (Stage::Active, 1) if burned => {
-                state.stage = Stage::Repaid;
+            (LoanStage::Active, 1) if burned => {
+                state.stage = LoanStage::Repaid;
                 state.debt = 0;
                 state.lender_vault = Some(utxo(&tx, 1)?);
                 break;
             }
             // Partial repayment: NFT, rest of the loan, lender vault, protocol vault
-            (Stage::Active, 1) => {
+            (LoanStage::Active, 1) => {
                 let collateral = utxo(&tx, 1)?;
                 let has_vaults = state.lender_vault.is_some();
-                let added = |index: u32| -> Result<u64, Error> {
+                let added = |index: u32| -> Result<u64, LendingError> {
                     let before = match has_vaults {
                         true => spent_amount(chain, &tx, index)?,
                         false => 0,
@@ -234,15 +240,21 @@ pub(crate) fn follow(chain: &impl Chain, offer: &Offer) -> Result<State, Error> 
 }
 
 /// Explicit amount spent by input `index`.
-fn spent_amount(chain: &impl Chain, tx: &Transaction, index: u32) -> Result<u64, Error> {
+fn spent_amount(
+    chain: &impl ChainSource,
+    tx: &Transaction,
+    index: u32,
+) -> Result<u64, LendingError> {
     let input = tx.input.get(index as usize);
-    let outpoint = input.ok_or(Error::UnknownSpend(tx.txid()))?.previous_output;
+    let outpoint = input
+        .ok_or(LendingError::UnknownSpend(tx.txid()))?
+        .previous_output;
     Ok(amount(&utxo(&fetch(chain, outpoint.txid)?, outpoint.vout)?))
 }
 
 /// The owner of a vault can withdraw a part, which moves the rest to a new output with the same
 /// script. Find where it is now, or `None` if it was emptied.
-fn latest(chain: &impl Chain, vault: Option<UTXO>) -> Result<Option<UTXO>, Error> {
+fn latest(chain: &impl ChainSource, vault: Option<UTXO>) -> Result<Option<UTXO>, LendingError> {
     let Some(mut vault) = vault else {
         return Ok(None);
     };
@@ -263,19 +275,19 @@ fn latest(chain: &impl Chain, vault: Option<UTXO>) -> Result<Option<UTXO>, Error
 /// It computes with 64 bits and whole units, so some amounts do not work. Building them anyway
 /// would fail, or leave a loan that the contract library cannot continue.
 pub(crate) fn check_repayment(
-    terms: &Terms,
+    terms: &LendingTerms,
     rules: &OfferParameters,
     debt: u64,
     repay: u64,
-) -> Result<(), Error> {
+) -> Result<(), LendingError> {
     let refuse = |reason| {
-        Err(Error::Repayment {
+        Err(LendingError::Repayment {
             amount: repay,
             reason,
         })
     };
     if repay == 0 || repay > debt {
-        return Err(Error::InvalidAmount {
+        return Err(LendingError::InvalidAmount {
             amount: repay,
             max: debt,
         });
@@ -296,7 +308,7 @@ pub(crate) fn check_repayment(
             return refuse("it would stop just short of paying the interest, repay a little more");
         }
         if (terms.debt() - after)
-            .checked_mul(terms.collateral)
+            .checked_mul(terms.collateral_amount)
             .is_none()
         {
             return refuse("the loan is too large to repay this much in parts, repay everything");
@@ -312,13 +324,13 @@ mod tests {
 
     #[test]
     fn only_repayments_the_contract_can_take() {
-        let terms = |principal, collateral, interest_bps| Terms {
+        let terms = |principal_amount, collateral_amount, interest_bps| LendingTerms {
             principal_asset: AssetId::from_byte_array([1; 32]),
-            principal,
+            principal_amount,
             collateral_asset: AssetId::from_byte_array([2; 32]),
-            collateral,
+            collateral_amount,
             interest_bps,
-            expiry: 500,
+            expiration_height: 500,
         };
         let small = terms(10_000, 200_000, 2_005);
         let large = terms(5_000_000_000, 5_000_000_000, 2_000);

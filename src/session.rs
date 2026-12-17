@@ -2,15 +2,15 @@ use lending_contracts::{
     programs::{
         asset_auth::AssetAuthWitnessParams,
         issuance_factory::{IssuanceFactory, IssuanceFactoryParameters},
-        lending::{LendingOffer, LendingOfferParameters},
+        lending::{LendingOffer as OfferContract, LendingOfferParameters},
         program::SimplexProgram,
     },
     utils::get_random_seed,
 };
-use lwk_common::Network;
+use lwk_common::{FeeRate, Network};
 use lwk_wollet::{
     elements::{AssetId, Script, Txid},
-    ExternalUtxo, Wollet,
+    ExternalUtxo, TxBuilder, Wollet,
 };
 use simplex::{
     provider::SimplicityNetwork,
@@ -21,82 +21,115 @@ use simplex::{
 
 use crate::{
     chain::{fetch, has_fixed_supply, issuance_of, spender, utxo},
-    loan::{amount, check_repayment, follow},
+    loan::{amount as value, check_repayment, follow},
     tx::Builder,
-    Action, Chain, Draft, Error, Loan, Offer, Role, Stage, Terms,
+    ChainSource, LendingError, LendingOffer, LendingTerms, LendingTx, Loan, LoanAction, LoanRole,
+    LoanStage,
 };
 
 /// Units of a factory asset: one locked in the factory, one that is its key.
 const FACTORY_SUPPLY: u64 = 2;
 
-/// Settings that ship with the app. They must never come from a website.
-#[derive(Debug, Clone, Copy)]
-pub struct Config {
-    /// Asset whose holder collects the protocol fee.
-    pub protocol_fee_asset: AssetId,
-    /// Fee rate in sats/kvB.
-    pub fee_rate: f32,
-    /// Refuse to build a transaction with a higher fee, in sats.
-    pub max_fee: u64,
-    /// Refuse offers that expire in fewer blocks than this.
-    pub min_blocks: u32,
-    /// Refuse offers that expire in more blocks than this.
-    pub max_blocks: u32,
+/// Goes through a loan as a borrower or a lender.
+///
+/// It keeps no record of loans, so there is nothing to store or lose. Methods that take a wallet
+/// expect it to be synced, and use the block height of that sync.
+pub struct LendingSession<'a, C: ChainSource> {
+    network: Network,
+    client: &'a C,
+    protocol_fee_asset: AssetId,
+    fee_rate: FeeRate,
+    min_blocks: u32,
+    max_blocks: u32,
 }
 
-impl Config {
-    /// Defaults for one block per minute: offers must last between one hour and one year.
-    pub fn new(protocol_fee_asset: AssetId) -> Self {
+/// Builder for [`LendingSession`]. These settings ship with the app and must never come from a
+/// website.
+pub struct LendingSessionBuilder<'a, C: ChainSource> {
+    network: Network,
+    client: &'a C,
+    protocol_fee_asset: Option<AssetId>,
+    fee_rate: FeeRate,
+    allow_high_fee_rate: bool,
+    min_blocks: u32,
+    max_blocks: u32,
+}
+
+impl<'a, C: ChainSource> LendingSessionBuilder<'a, C> {
+    /// Create a builder with the required parameters.
+    pub fn new(network: Network, client: &'a C) -> Self {
         Self {
-            protocol_fee_asset,
-            fee_rate: lwk_common::DEFAULT_FEE_RATE,
-            max_fee: 10_000,
+            network,
+            client,
+            protocol_fee_asset: None,
+            fee_rate: FeeRate::default(),
+            allow_high_fee_rate: false,
+            // at one block per minute, between one hour and one year
             min_blocks: 60,
             max_blocks: 365 * 24 * 60,
         }
     }
-}
 
-/// Goes through a loan as a borrower or a lender.
-///
-/// It borrows the app's synced wallet and keeps nothing, so there is no state to store or lose.
-/// The block height is the one of the wallet's last sync.
-pub struct Session<'a, C: Chain> {
-    wollet: &'a Wollet,
-    chain: &'a C,
-    config: Config,
-    network: SimplicityNetwork,
-}
+    /// Asset whose holder collects the protocol fee. Offers with another one are refused.
+    pub fn protocol_fee_asset(mut self, asset: AssetId) -> Self {
+        self.protocol_fee_asset = Some(asset);
+        self
+    }
 
-impl<'a, C: Chain> Session<'a, C> {
-    /// Create a session on top of a wallet and a blockchain server.
-    pub fn new(wollet: &'a Wollet, chain: &'a C, config: Config) -> Self {
-        let network = match wollet.network() {
-            Network::Liquid => SimplicityNetwork::Liquid,
-            Network::TestnetLiquid => SimplicityNetwork::LiquidTestnet,
-            custom => SimplicityNetwork::ElementsRegtest {
-                policy_asset: *custom.policy_asset(),
-            },
-        };
-        Self {
-            wollet,
-            chain,
-            config,
-            network,
+    /// Fee rate in sats/kvb, `None` for the default.
+    pub fn fee_rate(mut self, fee_rate: Option<FeeRate>) -> Self {
+        self.fee_rate = fee_rate.unwrap_or_default();
+        self
+    }
+
+    /// Allow a fee rate higher than [`TxBuilder::MAX_FEE_RATE`].
+    pub fn allow_high_fee_rate(mut self) -> Self {
+        self.allow_high_fee_rate = true;
+        self
+    }
+
+    /// Refuse offers that expire in fewer or more blocks than this.
+    pub fn loan_duration(mut self, min_blocks: u32, max_blocks: u32) -> Self {
+        self.min_blocks = min_blocks;
+        self.max_blocks = max_blocks;
+        self
+    }
+
+    /// Build the session.
+    pub fn build(self) -> Result<LendingSession<'a, C>, LendingError> {
+        if self.fee_rate.to_sat_kvb() > TxBuilder::MAX_FEE_RATE && !self.allow_high_fee_rate {
+            return Err(LendingError::FeeRateTooHigh);
         }
+        Ok(LendingSession {
+            network: self.network,
+            client: self.client,
+            protocol_fee_asset: self
+                .protocol_fee_asset
+                .ok_or(LendingError::MissingProtocolFeeAsset)?,
+            fee_rate: self.fee_rate,
+            min_blocks: self.min_blocks,
+            max_blocks: self.max_blocks,
+        })
+    }
+}
+
+impl<'a, C: ChainSource> LendingSession<'a, C> {
+    /// Create a builder, from a network and a blockchain client.
+    pub fn builder(network: Network, client: &'a C) -> LendingSessionBuilder<'a, C> {
+        LendingSessionBuilder::new(network, client)
     }
 
     // Reading
 
     /// Download an offer and verify it. The txid is all that is needed from whoever found it.
-    pub fn load_offer(&self, txid: Txid) -> Result<Offer, Error> {
-        let tx = fetch(self.chain, txid)?;
-        Offer::from_tx(tx, self.config.protocol_fee_asset, self.network)
+    pub fn fetch_offer(&self, txid: Txid) -> Result<LendingOffer, LendingError> {
+        let tx = fetch(self.client, txid)?;
+        LendingOffer::from_tx(tx, self.protocol_fee_asset, contract_network(self.network))
     }
 
     /// Where an offer stands now and what is still owed, without taking part in it.
-    pub fn look_up(&self, offer: &Offer) -> Result<(Stage, u64), Error> {
-        let state = follow(self.chain, offer)?;
+    pub fn fetch_status(&self, offer: &LendingOffer) -> Result<(LoanStage, u64), LendingError> {
+        let state = follow(self.client, offer)?;
         Ok((state.stage, state.debt))
     }
 
@@ -104,30 +137,33 @@ impl<'a, C: Chain> Session<'a, C> {
     ///
     /// Each side of a loan holds an NFT. It leads back to the offer, and the offer leads forward
     /// to the loan's latest state.
-    pub fn loans(&self) -> Result<Vec<Loan>, Error> {
+    pub fn fetch_loans(&self, wollet: &Wollet) -> Result<Vec<Loan>, LendingError> {
         let mut loans = vec![];
-        for nft in self.single_units()? {
+        for nft in Self::single_units(wollet)? {
             let asset = nft.unblinded.asset;
-            let tx = fetch(self.chain, nft.outpoint.txid)?;
-            let Some(origin) = issuance_of(self.chain, asset, tx)? else {
+            let tx = fetch(self.client, nft.outpoint.txid)?;
+            let Some(origin) = issuance_of(self.client, asset, tx)? else {
                 continue;
             };
             // Anyone can send junk assets, skip what is not a loan
-            let Ok(offer) = Offer::from_tx(origin, self.config.protocol_fee_asset, self.network)
-            else {
+            let Ok(offer) = LendingOffer::from_tx(
+                origin,
+                self.protocol_fee_asset,
+                contract_network(self.network),
+            ) else {
                 continue;
             };
             let role = match asset {
-                a if a == offer.params.borrower_nft_asset_id => Role::Borrower,
-                a if a == offer.params.lender_nft_asset_id => Role::Lender,
+                a if a == offer.params.borrower_nft_asset_id => LoanRole::Borrower,
+                a if a == offer.params.lender_nft_asset_id => LoanRole::Lender,
                 _ => continue,
             };
             loans.push(Loan {
                 role,
-                state: follow(self.chain, &offer)?,
+                state: follow(self.client, &offer)?,
                 offer,
                 nft: signable(nft),
-                height: self.height(),
+                height: wollet.tip().height(),
             });
         }
         Ok(loans)
@@ -135,17 +171,20 @@ impl<'a, C: Chain> Session<'a, C> {
 
     // Borrower
 
-    /// Whether the wallet can create offers, see [`Session::setup_factory`].
-    pub fn has_factory(&self) -> Result<bool, Error> {
-        Ok(self.find_factory()?.is_some())
+    /// Whether the wallet can create offers, see [`LendingSession::prepare_borrower`].
+    pub fn is_borrower_ready(&self, wollet: &Wollet) -> Result<bool, LendingError> {
+        Ok(self.find_factory(wollet)?.is_some())
     }
 
-    /// Needed once per wallet before creating offers: makes the contract that issues loan NFTs.
-    pub fn setup_factory(&self) -> Result<Draft, Error> {
-        let policy = self.network.policy_asset();
-        let mut b = self.builder();
+    /// Needed once per wallet before creating offers.
+    ///
+    /// This is a transaction of its own: it makes the contract that issues loan NFTs, which the
+    /// offer then spends. It costs only the network fee.
+    pub fn prepare_borrower(&self, wollet: &Wollet) -> Result<LendingTx, LendingError> {
+        let policy = *self.network.policy_asset();
+        let mut b = self.start(wollet)?;
         let mut coins = b.pick(policy, 1)?.into_iter();
-        let first = coins.next().ok_or(Error::NoFactory)?;
+        let first = coins.next().ok_or(LendingError::BorrowerNotReady)?;
         let issued = b.ft.add_issuance_input(
             PartialInput::new(first),
             IssuanceInput::new_issuance(FACTORY_SUPPLY, 0, get_random_seed()),
@@ -157,15 +196,21 @@ impl<'a, C: Chain> Session<'a, C> {
         self.finish(b, &[(issued.asset_id, 1)])
     }
 
-    /// Offer collateral for a loan.
-    pub fn create_offer(&self, terms: &Terms) -> Result<Draft, Error> {
+    /// LendingOffer collateral for a loan.
+    pub fn create_offer(
+        &self,
+        wollet: &Wollet,
+        terms: &LendingTerms,
+    ) -> Result<LendingTx, LendingError> {
         terms.check()?;
-        self.check_expiry(terms)?;
-        let (auth, program) = self.find_factory()?.ok_or(Error::NoFactory)?;
+        self.check_expiration(wollet, terms)?;
+        let (auth, program) = self
+            .find_factory(wollet)?
+            .ok_or(LendingError::BorrowerNotReady)?;
         let factory_asset = program.explicit_asset();
         let seed = get_random_seed();
 
-        let mut b = self.builder();
+        let mut b = self.start(wollet)?;
         b.spend(auth);
         b.keep_nft(factory_asset)?;
         let borrower_nft = self
@@ -174,9 +219,11 @@ impl<'a, C: Chain> Session<'a, C> {
             .asset_id;
 
         let mut coins = b
-            .pick(terms.collateral_asset, terms.collateral)?
+            .pick(terms.collateral_asset, terms.collateral_amount)?
             .into_iter();
-        let first = coins.next().ok_or(Error::BadTerms("no collateral"))?;
+        let first = coins
+            .next()
+            .ok_or(LendingError::BadTerms("no collateral"))?;
         let lender_nft =
             b.ft.add_issuance_input(
                 PartialInput::new(first),
@@ -187,43 +234,43 @@ impl<'a, C: Chain> Session<'a, C> {
         coins.for_each(|coin| b.spend(coin));
 
         b.keep_nft(borrower_nft)?;
-        LendingOffer::new_pending(LendingOfferParameters {
+        OfferContract::new_pending(LendingOfferParameters {
             collateral_asset_id: terms.collateral_asset,
             principal_asset_id: terms.principal_asset,
             borrower_nft_asset_id: borrower_nft,
             lender_nft_asset_id: lender_nft,
-            protocol_fee_keeper_asset_id: self.config.protocol_fee_asset,
+            protocol_fee_keeper_asset_id: self.protocol_fee_asset,
             offer_parameters: terms.to_contract(),
-            network: self.network,
+            network: contract_network(self.network),
         })
         .attach_creation(&mut b.ft);
 
         self.finish(
             b,
             &[
-                (terms.collateral_asset, -signed(terms.collateral)?),
+                (terms.collateral_asset, -signed(terms.collateral_amount)?),
                 (borrower_nft, 1),
             ],
         )
     }
 
     /// Take back an offer nobody accepted.
-    pub fn cancel(&self, loan: &Loan) -> Result<Draft, Error> {
-        let loan = self.refresh(loan, Action::Cancel)?;
+    pub fn cancel_offer(&self, wollet: &Wollet, loan: &Loan) -> Result<LendingTx, LendingError> {
+        let loan = self.refresh(wollet, loan, LoanAction::CancelOffer)?;
         let params = loan.offer.params;
         let lender_nft = utxo(
             &loan.offer.tx,
-            LendingOffer::CREATION_LENDER_NFT_OUTPUT_INDEX as u32,
+            OfferContract::CREATION_LENDER_NFT_OUTPUT_INDEX as u32,
         )?;
 
-        let mut b = self.builder();
-        LendingOffer::new_pending(params).attach_cancellation(
+        let mut b = self.start(wollet)?;
+        OfferContract::new_pending(params).attach_cancellation(
             &mut b.ft,
             loan.state.collateral,
             lender_nft,
         );
         b.spend(loan.nft);
-        let collateral = loan.offer.terms().collateral;
+        let collateral = loan.offer.terms().collateral_amount;
         b.receive(params.collateral_asset_id, collateral)?;
 
         self.finish(
@@ -236,13 +283,13 @@ impl<'a, C: Chain> Session<'a, C> {
     }
 
     /// Receive the principal after a lender accepted.
-    pub fn claim_principal(&self, loan: &Loan) -> Result<Draft, Error> {
-        let loan = self.refresh(loan, Action::ClaimPrincipal)?;
+    pub fn claim_principal(&self, wollet: &Wollet, loan: &Loan) -> Result<LendingTx, LendingError> {
+        let loan = self.refresh(wollet, loan, LoanAction::ClaimPrincipal)?;
         let params = loan.offer.params;
-        let principal = loan.state.principal.ok_or(Error::Stale)?;
-        let received = amount(&principal);
+        let principal = loan.state.principal.ok_or(LendingError::Stale)?;
+        let received = value(&principal);
 
-        let mut b = self.builder();
+        let mut b = self.start(wollet)?;
         params.get_principal_output_asset_auth().attach_unlocking(
             &mut b.ft,
             principal,
@@ -254,47 +301,47 @@ impl<'a, C: Chain> Session<'a, C> {
         self.finish(b, &[(params.principal_asset_id, signed(received)?)])
     }
 
-    /// Repay `amount_to_repay`, up to the whole debt. Unlocks collateral in proportion.
-    pub fn repay(&self, loan: &Loan, amount_to_repay: u64) -> Result<Draft, Error> {
+    /// Repay `amount`, up to the whole debt. Unlocks collateral in proportion.
+    pub fn repay_loan(
+        &self,
+        wollet: &Wollet,
+        loan: &Loan,
+        amount: u64,
+    ) -> Result<LendingTx, LendingError> {
         // A full repayment burns the NFT that unlocks the principal
-        if loan.role == Role::Borrower && loan.state.principal.is_some() {
-            return Err(Error::UnclaimedPrincipal);
+        if loan.role == LoanRole::Borrower && loan.state.principal.is_some() {
+            return Err(LendingError::UnclaimedPrincipal);
         }
-        let loan = self.refresh(loan, Action::Repay)?;
+        let loan = self.refresh(wollet, loan, LoanAction::RepayLoan)?;
         let params = loan.offer.params;
-        let (debt, locked) = (loan.state.debt, amount(&loan.state.collateral));
-        check_repayment(
-            loan.offer.terms(),
-            &params.offer_parameters,
-            debt,
-            amount_to_repay,
-        )?;
-        let full = amount_to_repay == debt;
+        let (debt, locked) = (loan.state.debt, value(&loan.state.collateral));
+        check_repayment(loan.offer.terms(), &params.offer_parameters, debt, amount)?;
+        let full = amount == debt;
 
-        let mut b = self.builder();
+        let mut b = self.start(wollet)?;
         b.spend(loan.nft);
         if !full {
             b.keep_nft(params.borrower_nft_asset_id)?;
         }
-        LendingOffer::new_active(params, debt).attach_partial_repayment(
+        OfferContract::new_active(params, debt).attach_partial_repayment(
             &mut b.ft,
             loan.state.collateral,
             loan.state.lender_vault,
             loan.state.fee_vault,
-            amount_to_repay,
+            amount,
         );
-        b.fund(params.principal_asset_id, amount_to_repay)?;
+        b.fund(params.principal_asset_id, amount)?;
         let unlocked = match full {
             true => locked,
             false => {
                 let unlocked_at = |d| params.offer_parameters.get_already_unlocked_collateral(d);
-                unlocked_at(debt - amount_to_repay) - unlocked_at(debt)
+                unlocked_at(debt - amount) - unlocked_at(debt)
             }
         };
         b.receive(params.collateral_asset_id, unlocked)?;
 
         let mut expected = vec![
-            (params.principal_asset_id, -signed(amount_to_repay)?),
+            (params.principal_asset_id, -signed(amount)?),
             (params.collateral_asset_id, signed(unlocked)?),
         ];
         if full {
@@ -306,70 +353,53 @@ impl<'a, C: Chain> Session<'a, C> {
     // Lender
 
     /// Lend the principal of an offer.
-    pub fn accept(&self, offer: &Offer) -> Result<Draft, Error> {
-        self.check_expiry(offer.terms())?;
+    pub fn accept_offer(
+        &self,
+        wollet: &Wollet,
+        offer: &LendingOffer,
+    ) -> Result<LendingTx, LendingError> {
+        self.check_expiration(wollet, offer.terms())?;
         let pending = utxo(
             &offer.tx,
-            LendingOffer::CREATION_PENDING_OFFER_OUTPUT_INDEX as u32,
+            OfferContract::CREATION_PENDING_OFFER_OUTPUT_INDEX as u32,
         )?;
-        if spender(self.chain, &pending)?.is_some() {
-            return Err(Error::OfferTaken);
+        if spender(self.client, &pending)?.is_some() {
+            return Err(LendingError::OfferTaken);
         }
         let params = offer.params;
         let lender_nft = utxo(
             &offer.tx,
-            LendingOffer::CREATION_LENDER_NFT_OUTPUT_INDEX as u32,
+            OfferContract::CREATION_LENDER_NFT_OUTPUT_INDEX as u32,
         )?;
 
-        let mut b = self.builder();
-        LendingOffer::new_pending(params).attach_acceptance(&mut b.ft, pending, lender_nft);
+        let mut b = self.start(wollet)?;
+        OfferContract::new_pending(params).attach_acceptance(&mut b.ft, pending, lender_nft);
         b.keep_nft(params.lender_nft_asset_id)?;
-        b.fund(params.principal_asset_id, offer.terms().principal)?;
+        b.fund(params.principal_asset_id, offer.terms().principal_amount)?;
         self.finish(
             b,
             &[
-                (params.principal_asset_id, -signed(offer.terms().principal)?),
+                (
+                    params.principal_asset_id,
+                    -signed(offer.terms().principal_amount)?,
+                ),
                 (params.lender_nft_asset_id, 1),
             ],
         )
-    }
-
-    /// Take money that was repaid while the loan is still running. The contract wants at least
-    /// one unit to stay.
-    pub fn withdraw_repaid(&self, loan: &Loan, withdraw: u64) -> Result<Draft, Error> {
-        let loan = self.refresh(loan, Action::WithdrawRepaid)?;
-        let params = loan.offer.params;
-        let max = loan.repaid_waiting() - 1;
-        if withdraw == 0 || withdraw > max {
-            return Err(Error::InvalidAmount {
-                amount: withdraw,
-                max,
-            });
-        }
-        let vault = loan.state.lender_vault.ok_or(Error::Stale)?;
-
-        let mut b = self.builder();
-        params
-            .get_lender_vault(loan.state.debt)
-            .attach_partial_withdrawing(&mut b.ft, vault, 1, 1, withdraw);
-        b.spend(loan.nft);
-        b.keep_nft(params.lender_nft_asset_id)?;
-        b.receive(params.principal_asset_id, withdraw)?;
-        self.finish(b, &[(params.principal_asset_id, signed(withdraw)?)])
     }
 
     /// After expiry: take the collateral that is left, and what was repaid.
     ///
     /// Liquidating burns the NFT, which is also the key to the repaid money. The contract only
     /// lets all but one unit out before the loan ends, so that is taken in the same transaction.
-    pub fn liquidate(&self, loan: &Loan) -> Result<Draft, Error> {
-        let loan = self.refresh(loan, Action::Liquidate)?;
+    pub fn liquidate_loan(&self, wollet: &Wollet, loan: &Loan) -> Result<LendingTx, LendingError> {
+        let loan = self.refresh(wollet, loan, LoanAction::LiquidateLoan)?;
         let params = loan.offer.params;
         let collateral = loan.collateral();
-        let repaid = loan.repaid_waiting().saturating_sub(1);
+        let repaid = loan.claimable_repayment();
 
-        let mut b = self.builder();
-        LendingOffer::new_active(params, loan.state.debt)
+        let mut b = self.start(wollet)?;
+        OfferContract::new_active(params, loan.state.debt)
             .attach_liquidation(&mut b.ft, loan.state.collateral);
         b.spend(loan.nft);
         if let (Some(vault), 1..) = (loan.state.lender_vault, repaid) {
@@ -389,54 +419,62 @@ impl<'a, C: Chain> Session<'a, C> {
         )
     }
 
-    /// After a full repayment: take the money.
-    pub fn collect(&self, loan: &Loan) -> Result<Draft, Error> {
-        let loan = self.refresh(loan, Action::Collect)?;
+    /// Receive what was repaid so far, see [`Loan::claimable_repayment`].
+    ///
+    /// Possible while the loan is running. After a full repayment this also ends the loan.
+    pub fn claim_repayment(&self, wollet: &Wollet, loan: &Loan) -> Result<LendingTx, LendingError> {
+        let loan = self.refresh(wollet, loan, LoanAction::ClaimRepayment)?;
         let params = loan.offer.params;
-        let repaid = loan.repaid_waiting();
-        let vault = loan.state.lender_vault.ok_or(Error::Stale)?;
+        let nft = params.lender_nft_asset_id;
+        let claimed = loan.claimable_repayment();
+        let finished = loan.state.stage == LoanStage::Repaid;
+        let vault = loan.state.lender_vault.ok_or(LendingError::Stale)?;
+        let contract = params.get_lender_vault(loan.state.debt);
 
-        let mut b = self.builder();
-        params
-            .get_lender_vault(0)
-            .attach_withdrawing_all(&mut b.ft, vault, 1, 0);
-        b.spend(loan.nft);
-        b.ft.add_output(PartialOutput::new(
-            Script::new_op_return(b"burn"),
-            1,
-            params.lender_nft_asset_id,
-        ));
-        b.receive(params.principal_asset_id, repaid)?;
+        let mut b = self.start(wollet)?;
+        if finished {
+            contract.attach_withdrawing_all(&mut b.ft, vault, 1, 0);
+            b.spend(loan.nft);
+            b.ft.add_output(PartialOutput::new(Script::new_op_return(b"burn"), 1, nft));
+        } else {
+            contract.attach_partial_withdrawing(&mut b.ft, vault, 1, 1, claimed);
+            b.spend(loan.nft);
+            b.keep_nft(nft)?;
+        }
+        b.receive(params.principal_asset_id, claimed)?;
         self.finish(
             b,
             &[
-                (params.principal_asset_id, signed(repaid)?),
-                (params.lender_nft_asset_id, -1),
+                (params.principal_asset_id, signed(claimed)?),
+                (nft, if finished { -1 } else { 0 }),
             ],
         )
     }
 
     // Helpers
 
-    fn height(&self) -> u32 {
-        self.wollet.tip().height()
+    fn start<'w>(&self, wollet: &'w Wollet) -> Result<Builder<'w>, LendingError> {
+        if wollet.network() != self.network {
+            return Err(LendingError::WrongNetwork);
+        }
+        Ok(Builder::new(wollet, contract_network(self.network)))
     }
 
-    fn builder(&self) -> Builder<'a> {
-        Builder::new(self.wollet, self.network)
+    fn finish(
+        &self,
+        builder: Builder,
+        expected: &[(AssetId, i64)],
+    ) -> Result<LendingTx, LendingError> {
+        builder.finish(expected, self.fee_rate)
     }
 
-    fn finish(&self, builder: Builder, expected: &[(AssetId, i64)]) -> Result<Draft, Error> {
-        builder.finish(expected, self.config.fee_rate, self.config.max_fee)
-    }
-
-    fn check_expiry(&self, terms: &Terms) -> Result<(), Error> {
-        let min = self.height().saturating_add(self.config.min_blocks);
-        let max = self.height().saturating_add(self.config.max_blocks);
-        match (min..=max).contains(&terms.expiry) {
+    fn check_expiration(&self, wollet: &Wollet, terms: &LendingTerms) -> Result<(), LendingError> {
+        let min = wollet.tip().height().saturating_add(self.min_blocks);
+        let max = wollet.tip().height().saturating_add(self.max_blocks);
+        match (min..=max).contains(&terms.expiration_height) {
             true => Ok(()),
-            false => Err(Error::Expiry {
-                expiry: terms.expiry,
+            false => Err(LendingError::Expiration {
+                height: terms.expiration_height,
                 min,
                 max,
             }),
@@ -444,26 +482,31 @@ impl<'a, C: Chain> Session<'a, C> {
     }
 
     /// The other side may have acted since the loan was loaded, so look again before building.
-    fn refresh(&self, loan: &Loan, action: Action) -> Result<Loan, Error> {
+    fn refresh(
+        &self,
+        wollet: &Wollet,
+        loan: &Loan,
+        action: LoanAction,
+    ) -> Result<Loan, LendingError> {
         let now = Loan {
-            state: follow(self.chain, &loan.offer)?,
-            height: self.height(),
+            state: follow(self.client, &loan.offer)?,
+            height: wollet.tip().height(),
             ..loan.clone()
         };
         let moved = now.state.collateral.outpoint != loan.state.collateral.outpoint;
         if moved || now.state.stage != loan.state.stage {
-            return Err(Error::Stale);
+            return Err(LendingError::Stale);
         }
         let actions = now.actions();
         match actions.contains(&action) {
             true => Ok(now),
-            false => Err(Error::NotAllowed(actions)),
+            false => Err(LendingError::NotAllowed(actions)),
         }
     }
 
     /// Explicit outputs of one unit: loan NFTs and factory keys look like this.
-    fn single_units(&self) -> Result<Vec<ExternalUtxo>, Error> {
-        let mut utxos = self.wollet.explicit_utxos()?;
+    fn single_units(wollet: &Wollet) -> Result<Vec<ExternalUtxo>, LendingError> {
+        let mut utxos = wollet.explicit_utxos()?;
         utxos.retain(|u| u.unblinded.value == 1);
         Ok(utxos)
     }
@@ -472,17 +515,17 @@ impl<'a, C: Chain> Session<'a, C> {
         IssuanceFactory::new(IssuanceFactoryParameters {
             issuing_utxos_count: 2,
             reissuance_flags: 0,
-            network: self.network,
+            network: contract_network(self.network),
         })
     }
 
     /// The factory's key is in the wallet, and the factory is always an output of the same
     /// transaction. It can only be spent together with the key, so both are unspent.
-    fn find_factory(&self) -> Result<Option<(UTXO, UTXO)>, Error> {
+    fn find_factory(&self, wollet: &Wollet) -> Result<Option<(UTXO, UTXO)>, LendingError> {
         let script = self.factory().get_script_pubkey();
-        for key in self.single_units()? {
+        for key in Self::single_units(wollet)? {
             let asset = key.unblinded.asset;
-            let tx = fetch(self.chain, key.outpoint.txid)?;
+            let tx = fetch(self.client, key.outpoint.txid)?;
             let program = tx.output.iter().position(|o| {
                 o.script_pubkey == script
                     && o.asset.explicit() == Some(asset)
@@ -493,7 +536,7 @@ impl<'a, C: Chain> Session<'a, C> {
             };
             let program = utxo(&tx, vout as u32)?;
             let supply = FACTORY_SUPPLY;
-            let origin = issuance_of(self.chain, asset, tx)?;
+            let origin = issuance_of(self.client, asset, tx)?;
             if origin.is_some_and(|tx| has_fixed_supply(&tx, asset, supply)) {
                 return Ok(Some((signable(key), program)));
             }
@@ -510,6 +553,16 @@ fn signable(utxo: ExternalUtxo) -> UTXO {
     }
 }
 
-fn signed(amount: u64) -> Result<i64, Error> {
-    i64::try_from(amount).map_err(|_| Error::BadTerms("amount is too large"))
+fn signed(amount: u64) -> Result<i64, LendingError> {
+    i64::try_from(amount).map_err(|_| LendingError::BadTerms("amount is too large"))
+}
+
+fn contract_network(network: Network) -> SimplicityNetwork {
+    match network {
+        Network::Liquid => SimplicityNetwork::Liquid,
+        Network::TestnetLiquid => SimplicityNetwork::LiquidTestnet,
+        custom => SimplicityNetwork::ElementsRegtest {
+            policy_asset: *custom.policy_asset(),
+        },
+    }
 }

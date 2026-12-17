@@ -36,7 +36,6 @@ pub struct World<B: BlockchainBackend> {
     pub env: TestEnv,
     pub client: B,
     pub network: Network,
-    pub config: Config,
     pub principal: AssetId,
     pub collateral: AssetId,
     pub borrower: Party,
@@ -74,6 +73,15 @@ fn new_wollet(network: Network, descriptor: &WolletDescriptor) -> Wollet {
         .unwrap()
 }
 
+/// A session as an app would make it. The asset stands for the one that would ship with the app.
+pub fn session<C: ChainSource>(network: Network, client: &C) -> LendingSession<'_, C> {
+    LendingSession::builder(network, client)
+        .protocol_fee_asset(AssetId::from_byte_array([1; 32]))
+        .loan_duration(5, 100_000)
+        .build()
+        .unwrap()
+}
+
 pub fn sync<B: BlockchainBackend>(client: &mut B, wollet: &mut Wollet) {
     if let Some(update) = client.full_scan(wollet).unwrap() {
         wollet.apply_update(update).unwrap();
@@ -85,10 +93,6 @@ impl<B: BlockchainBackend> World<B> {
         let network = env.elementsd_network();
         let principal = env.elementsd_issueasset(10_000_000);
         let collateral = env.elementsd_issueasset(10_000_000);
-        // stands for the asset ID that would ship with the app
-        let mut config = Config::new(AssetId::from_byte_array([1; 32]));
-        config.min_blocks = 5;
-
         let (borrower, lender) = (party(network), party(network));
         for who in [&borrower, &lender] {
             let address = who.wollet.address(None).unwrap();
@@ -105,7 +109,6 @@ impl<B: BlockchainBackend> World<B> {
             env,
             client,
             network,
-            config,
             principal,
             collateral,
             borrower,
@@ -140,19 +143,23 @@ impl<B: BlockchainBackend> World<B> {
         panic!("the blockchain server did not catch up");
     }
 
-    pub fn terms(&self, expiry: u32) -> Terms {
-        Terms {
+    pub fn terms(&self, expiration_height: u32) -> LendingTerms {
+        LendingTerms {
             principal_asset: self.principal,
-            principal: PRINCIPAL,
+            principal_amount: PRINCIPAL,
             collateral_asset: self.collateral,
-            collateral: COLLATERAL,
+            collateral_amount: COLLATERAL,
             interest_bps: 2_000,
-            expiry,
+            expiration_height,
         }
     }
 
-    pub fn session(&self, who: Who) -> Session<'_, B> {
-        Session::new(&self.party(who).wollet, &self.client, self.config)
+    pub fn session(&self) -> LendingSession<'_, B> {
+        session(self.network, &self.client)
+    }
+
+    pub fn wollet(&self, who: Who) -> &Wollet {
+        &self.party(who).wollet
     }
 
     /// The loans of a wallet that was just restored from its descriptor.
@@ -160,9 +167,7 @@ impl<B: BlockchainBackend> World<B> {
         let descriptor = self.party(who).descriptor.clone();
         let mut wollet = new_wollet(self.network, &descriptor);
         sync(&mut self.client, &mut wollet);
-        Session::new(&wollet, &self.client, self.config)
-            .loans()
-            .unwrap()
+        self.session().fetch_loans(&wollet).unwrap()
     }
 
     /// The only loan of a restored wallet.
@@ -172,15 +177,15 @@ impl<B: BlockchainBackend> World<B> {
         loans.remove(0)
     }
 
-    pub fn sign(&self, who: Who, draft: &Draft) -> Transaction {
+    pub fn sign(&self, who: Who, tx: &LendingTx) -> Transaction {
         let party = self.party(who);
-        let mut pset = draft.pset.clone();
+        let mut pset = tx.pset().clone();
         party.signer.sign(&mut pset).unwrap();
         party.wollet.finalize(&mut pset).unwrap()
     }
 
-    /// Sign, broadcast and confirm. Checks that the balance changed as the draft promised.
-    pub fn send(&mut self, who: Who, draft: Draft) -> Txid {
+    /// Sign, broadcast and confirm. Checks that the balance changed as promised.
+    pub fn send(&mut self, who: Who, tx: LendingTx) -> Txid {
         let balance = |w: &Self, asset| {
             let balance = w.party(who).wollet.balance().unwrap();
             balance.get(&asset).copied().unwrap_or(0) as i64
@@ -192,42 +197,61 @@ impl<B: BlockchainBackend> World<B> {
         ];
         let before = assets.map(|a| balance(self, a));
 
-        let txid = self.client.broadcast(&self.sign(who, &draft)).unwrap();
+        let txid = self.client.broadcast(&self.sign(who, &tx)).unwrap();
         self.mine(1);
 
         for (asset, before) in assets.into_iter().zip(before) {
-            let promised = draft.effect.get(&asset).copied().unwrap_or(0);
+            let promised = tx.balance().get(&asset).copied().unwrap_or(0);
             assert_eq!(balance(self, asset) - before, promised);
         }
         txid
     }
 
     /// Borrower sets up and creates an offer.
-    pub fn offer(&mut self, terms: &Terms) -> Txid {
-        if !self.session(Borrower).has_factory().unwrap() {
-            let draft = self.session(Borrower).setup_factory().unwrap();
-            self.send(Borrower, draft);
+    pub fn offer(&mut self, terms: &LendingTerms) -> Txid {
+        if !self
+            .session()
+            .is_borrower_ready(self.wollet(Borrower))
+            .unwrap()
+        {
+            let tx = self
+                .session()
+                .prepare_borrower(self.wollet(Borrower))
+                .unwrap();
+            self.send(Borrower, tx);
         }
-        let draft = self.session(Borrower).create_offer(terms).unwrap();
-        self.send(Borrower, draft)
+        let tx = self
+            .session()
+            .create_offer(self.wollet(Borrower), terms)
+            .unwrap();
+        self.send(Borrower, tx)
     }
 
     /// Lender accepts, knowing only the txid.
     pub fn accept(&mut self, txid: Txid) -> Txid {
-        let offer = self.session(Lender).load_offer(txid).unwrap();
-        let draft = self.session(Lender).accept(&offer).unwrap();
-        self.send(Lender, draft)
+        let offer = self.session().fetch_offer(txid).unwrap();
+        let tx = self
+            .session()
+            .accept_offer(self.wollet(Lender), &offer)
+            .unwrap();
+        self.send(Lender, tx)
     }
 
     pub fn claim(&mut self) {
         let loan = self.loan(Borrower);
-        let draft = self.session(Borrower).claim_principal(&loan).unwrap();
-        self.send(Borrower, draft);
+        let tx = self
+            .session()
+            .claim_principal(self.wollet(Borrower), &loan)
+            .unwrap();
+        self.send(Borrower, tx);
     }
 
     pub fn repay(&mut self, amount: u64) {
         let loan = self.loan(Borrower);
-        let draft = self.session(Borrower).repay(&loan, amount).unwrap();
-        self.send(Borrower, draft);
+        let tx = self
+            .session()
+            .repay_loan(self.wollet(Borrower), &loan, amount)
+            .unwrap();
+        self.send(Borrower, tx);
     }
 }

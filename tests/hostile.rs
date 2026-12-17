@@ -1,6 +1,8 @@
 //! Offers made to cause harm. These need no node, because verifying is separate from fetching.
-use lending_contracts::programs::lending::{LendingOffer, LendingOfferParameters, OfferParameters};
-use lending_no_indexer::{Error, Offer};
+use lending_contracts::programs::lending::{
+    LendingOffer as OfferContract, LendingOfferParameters, OfferParameters,
+};
+use lending_no_indexer::{LendingError, LendingOffer};
 use lwk_wollet::elements::{
     confidential::{Asset, Nonce, Value},
     issuance::AssetEntropy,
@@ -64,7 +66,7 @@ fn offer(lender_nft_supply: u64, reissuable: bool) -> Transaction {
         network: NETWORK,
     };
     let mut contract = FinalTransaction::new();
-    LendingOffer::new_pending(params).attach_creation(&mut contract);
+    OfferContract::new_pending(params).attach_creation(&mut contract);
 
     let anyone = Script::from(vec![0x51]);
     let factory = AssetId::from_byte_array([9; 32]);
@@ -82,11 +84,11 @@ fn offer(lender_nft_supply: u64, reissuable: bool) -> Transaction {
     }
 }
 
-fn verify(tx: Transaction) -> Result<Offer, Error> {
-    Offer::from_tx(tx, KEEPER, NETWORK)
+fn verify(tx: Transaction) -> Result<LendingOffer, LendingError> {
+    LendingOffer::from_tx(tx, KEEPER, NETWORK)
 }
 
-const METADATA: usize = LendingOffer::CREATION_METADATA_OUTPUT_INDEX;
+const METADATA: usize = OfferContract::CREATION_METADATA_OUTPUT_INDEX;
 
 fn metadata(tx: &Transaction) -> Vec<u8> {
     let script = &tx.output[METADATA].script_pubkey;
@@ -104,8 +106,11 @@ fn with_metadata(bytes: &[u8]) -> Transaction {
 #[test]
 fn accepts_an_honest_offer() {
     let terms = *verify(offer(1, false)).unwrap().terms();
-    assert_eq!((terms.principal, terms.collateral), (10_000, 200_000));
-    assert_eq!((terms.debt(), terms.expiry), (12_000, 500));
+    assert_eq!(
+        (terms.principal_amount, terms.collateral_amount),
+        (10_000, 200_000)
+    );
+    assert_eq!((terms.debt(), terms.expiration_height), (12_000, 500));
 }
 
 #[test]
@@ -151,17 +156,17 @@ fn rejects_copies_of_the_lender_nft() {
 #[test]
 fn rejects_a_different_protocol_fee_asset() {
     let other = AssetId::from_byte_array([8; 32]);
-    assert!(Offer::from_tx(offer(1, false), other, NETWORK).is_err());
+    assert!(LendingOffer::from_tx(offer(1, false), other, NETWORK).is_err());
 }
 
 #[test]
 fn rejects_missing_collateral() {
     let mut tx = offer(1, false);
-    tx.output[LendingOffer::CREATION_PENDING_OFFER_OUTPUT_INDEX].value = Value::Explicit(199_999);
+    tx.output[OfferContract::CREATION_PENDING_OFFER_OUTPUT_INDEX].value = Value::Explicit(199_999);
     assert!(verify(tx).is_err());
     // the right amount, locked by some other script
     let mut tx = offer(1, false);
-    tx.output[LendingOffer::CREATION_PENDING_OFFER_OUTPUT_INDEX].script_pubkey =
+    tx.output[OfferContract::CREATION_PENDING_OFFER_OUTPUT_INDEX].script_pubkey =
         Script::from(vec![0x51]);
     assert!(verify(tx).is_err());
 }

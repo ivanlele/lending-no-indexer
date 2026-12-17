@@ -4,12 +4,10 @@
 use std::str::FromStr;
 
 use lending_no_indexer::*;
-use lwk_signer::SwSigner;
-use lwk_test_util::{generate_mnemonic, generate_view_key};
 use lwk_wollet::{
     blocking::EsploraClient,
     elements::{AssetId, Txid},
-    Network, WolletBuilder, WolletDescriptor,
+    Network,
 };
 
 const SERVER: &str = "https://blockstream.info/liquidtestnet/api";
@@ -36,33 +34,30 @@ const OFFERS: [&str; 15] = [
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let network = Network::TestnetLiquid;
     let client = EsploraClient::new(SERVER, network)?;
-    // Looking at someone else's loan needs no wallet, so a new empty one will do
-    let signer = SwSigner::new_with_network(&generate_mnemonic(), network)?;
-    let descriptor = format!("ct({},elwpkh({}/*))", generate_view_key(), signer.xpub());
-    let wollet = WolletBuilder::new(network, WolletDescriptor::from_str(&descriptor)?).build()?;
-    let config = Config::new(AssetId::from_str(PROTOCOL_FEE_ASSET)?);
-    let session = Session::new(&wollet, &client, config);
+    let session = LendingSession::builder(network, &client)
+        .protocol_fee_asset(AssetId::from_str(PROTOCOL_FEE_ASSET)?)
+        .build()?;
 
     let mut txids: Vec<String> = std::env::args().skip(1).collect();
     if txids.is_empty() {
         txids = OFFERS.map(String::from).to_vec();
     }
     for txid in txids {
-        match session.load_offer(Txid::from_str(&txid)?) {
+        match session.fetch_offer(Txid::from_str(&txid)?) {
             Ok(offer) => {
-                let (stage, debt) = session.look_up(&offer)?;
+                let (stage, debt) = session.fetch_status(&offer)?;
                 let t = offer.terms();
                 let owes = match stage {
-                    Stage::Active => format!(", {debt} still owed"),
+                    LoanStage::Active => format!(", {debt} still owed"),
                     _ => String::new(),
                 };
                 println!(
                     "{}..  lends {:>5}, {:>2}% interest, {} collateral, expires {}: {stage:?}{owes}",
                     &txid[..10],
-                    t.principal,
+                    t.principal_amount,
                     t.interest_bps / 100,
-                    t.collateral,
-                    t.expiry
+                    t.collateral_amount,
+                    t.expiration_height
                 );
             }
             Err(e) => println!("{}..  refused: {e}", &txid[..10]),

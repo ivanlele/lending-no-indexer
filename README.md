@@ -48,33 +48,37 @@ The demo prints a whole loan, and everything the session asked for at each step:
 
 ```text
                                       principal  collateral   fee   asked the blockchain server for
-Borrower  sets up, once per wallet           +0          +0    49     0 transactions,  0 script histories
+Borrower  prepares, once per wallet          +0          +0    49     0 transactions,  0 script histories
 Borrower  offers collateral                  +0     -200000   154     2 transactions,  0 script histories
 Lender    accepts, given only a txid     -10000          +0   108     1 transactions,  1 script histories
 Borrower  claims the principal           +10000          +0    56     5 transactions,  6 script histories
 Borrower  repays 3000                     -3000      +50000   142     9 transactions,  6 script histories
-Lender    withdraws 2000 early            +2000          +0    82     9 transactions, 12 script histories
+Lender    claims what was repaid          +2799          +0    82     9 transactions, 12 script histories
 Borrower  repays the rest                 -9000     +150000   165    16 transactions, 14 script histories
-Lender    collects                        +9800          +0    71    13 transactions, 12 script histories
+Lender    claims the rest                 +9001          +0    71    13 transactions, 12 script histories
 ```
 
 ## The interface
 
+Names and patterns follow the rest of LWK.
+
 ```rust
-let session = Session::new(&wollet, &client, config);
+let session = LendingSession::builder(network, &client)
+    .protocol_fee_asset(asset)                       // ships with the app
+    .build()?;
 
-let offer = session.load_offer(txid)?;   // downloads and verifies
-show_user(offer.terms());                // what the contract really says
-let draft = session.accept(&offer)?;     // takes only a verified offer
+let offer = session.fetch_offer(txid)?;              // downloads and verifies
+show_user(offer.terms());                            // what the contract really says
+let tx = session.accept_offer(&wollet, &offer)?;     // takes only a verified offer
 
-for loan in session.loans()? {           // found from the wallet's NFTs
+for loan in session.fetch_loans(&wollet)? {          // found from the wallet's NFTs
     show_user(loan.stage(), loan.debt(), loan.actions());
 }
-let draft = session.repay(&loan, amount)?;
+let tx = session.repay_loan(&wollet, &loan, amount)?;
 ```
 
-Every action returns a `Draft`: the PSET to sign, and what it does to the wallet's balance. That is
-read back from the finished transaction and compared with what was asked.
+Every action returns a `LendingTx`: the PSET to sign, its net effect on the wallet's balance, and
+the fee. The balance is read back from the finished transaction and compared with what was asked.
 
 ## How it works
 

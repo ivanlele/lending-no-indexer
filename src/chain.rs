@@ -1,27 +1,27 @@
 use lwk_wollet::elements::{AssetId, OutPoint, Script, Transaction, TxIn, Txid};
 use simplex::transaction::UTXO;
 
-use crate::Error;
+use crate::LendingError;
 
 /// Everything the session can ask the outside world.
 ///
 /// Implemented for every LWK blockchain client. The server is not trusted to be honest about a
 /// transaction's contents, since the txid is checked. It can still hide transactions.
-pub trait Chain {
+pub trait ChainSource {
     /// Get a transaction.
-    fn transaction(&self, txid: Txid) -> Result<Transaction, Error>;
+    fn transaction(&self, txid: Txid) -> Result<Transaction, LendingError>;
 
     /// Get the ids of the transactions that fund or spend a script.
-    fn script_history(&self, script: &Script) -> Result<Vec<Txid>, Error>;
+    fn script_history(&self, script: &Script) -> Result<Vec<Txid>, LendingError>;
 }
 
 #[cfg(feature = "clients")]
-impl<B: lwk_wollet::blocking::BlockchainBackend> Chain for B {
-    fn transaction(&self, txid: Txid) -> Result<Transaction, Error> {
+impl<B: lwk_wollet::blocking::BlockchainBackend> ChainSource for B {
+    fn transaction(&self, txid: Txid) -> Result<Transaction, LendingError> {
         Ok(self.get_transaction(txid)?)
     }
 
-    fn script_history(&self, script: &Script) -> Result<Vec<Txid>, Error> {
+    fn script_history(&self, script: &Script) -> Result<Vec<Txid>, LendingError> {
         let history = self.get_scripts_history(&[script])?;
         Ok(history.into_iter().flatten().map(|h| h.txid).collect())
     }
@@ -31,29 +31,29 @@ impl<B: lwk_wollet::blocking::BlockchainBackend> Chain for B {
 /// cannot keep the session busy.
 const MAX_HOPS: usize = 1_000;
 
-pub(crate) fn fetch(chain: &impl Chain, txid: Txid) -> Result<Transaction, Error> {
+pub(crate) fn fetch(chain: &impl ChainSource, txid: Txid) -> Result<Transaction, LendingError> {
     let tx = chain.transaction(txid)?;
     if tx.txid() != txid {
-        return Err(Error::WrongTransaction(txid));
+        return Err(LendingError::WrongTransaction(txid));
     }
     Ok(tx)
 }
 
-pub(crate) fn utxo(tx: &Transaction, vout: u32) -> Result<UTXO, Error> {
+pub(crate) fn utxo(tx: &Transaction, vout: u32) -> Result<UTXO, LendingError> {
     let outpoint = OutPoint::new(tx.txid(), vout);
     let txout = tx.output.get(vout as usize).cloned();
     Ok(UTXO {
         outpoint,
-        txout: txout.ok_or(Error::MissingOutput(outpoint))?,
+        txout: txout.ok_or(LendingError::MissingOutput(outpoint))?,
         secrets: None,
     })
 }
 
 /// The transaction spending `utxo`, and the index of the input that does.
 pub(crate) fn spender(
-    chain: &impl Chain,
+    chain: &impl ChainSource,
     utxo: &UTXO,
-) -> Result<Option<(Transaction, u32)>, Error> {
+) -> Result<Option<(Transaction, u32)>, LendingError> {
     for txid in chain.script_history(&utxo.txout.script_pubkey)? {
         if txid == utxo.outpoint.txid {
             continue;
@@ -72,10 +72,10 @@ pub(crate) fn spender(
 
 /// Walk back from a transaction holding `asset` to the one that issued it.
 pub(crate) fn issuance_of(
-    chain: &impl Chain,
+    chain: &impl ChainSource,
     asset: AssetId,
     mut tx: Transaction,
-) -> Result<Option<Transaction>, Error> {
+) -> Result<Option<Transaction>, LendingError> {
     for _ in 0..MAX_HOPS {
         if issuance_input(&tx, asset).is_some() {
             return Ok(Some(tx));
