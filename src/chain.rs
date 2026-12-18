@@ -107,7 +107,10 @@ fn issuance_input(tx: &Transaction, asset: AssetId) -> Option<&TxIn> {
 pub(crate) fn has_fixed_supply(tx: &Transaction, asset: AssetId, supply: u64) -> bool {
     issuance_input(tx, asset).is_some_and(|input| {
         let issuance = &input.asset_issuance;
-        issuance.amount.explicit() == Some(supply)
+        // An input that makes more units of an existing asset has the same asset id. It also
+        // proves that the tokens for making more exist.
+        issuance.asset_blinding_nonce.is_null()
+            && issuance.amount.explicit() == Some(supply)
             && matches!(issuance.inflation_keys.explicit(), None | Some(0))
             && !issuance.inflation_keys.is_confidential()
     })
